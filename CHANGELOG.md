@@ -7,6 +7,13 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-30
+
+### Added
+
+- A landing page (`web/landing`), published to GitHub Pages, with a Three.js
+  hero and an overview of the pipeline, its API and its quick start.
+
 ## [0.2.0] - 2026-11-26
 
 ### Added
@@ -83,7 +90,8 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
   whole pipeline on the synthetic source.
 - Benchmarks for aggregator throughput, end-to-end latency and storage.
 
-[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.1.0...v0.1.1
