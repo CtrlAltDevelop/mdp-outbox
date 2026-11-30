@@ -87,7 +87,7 @@ class CandleHub:
             self._reader.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._reader
-        await self._pubsub.aclose()  # type: ignore[no-untyped-call]
+        await self._pubsub.aclose()
 
     def connect(self) -> Client:
         WS_CLIENTS.inc()

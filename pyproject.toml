@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mdp-outbox"
-version = "0.2.0"
+version = "0.2.1"
 description = "Ingest trades from several sources, build OHLCV candles live and historically, and serve them over REST and WebSocket."
 readme = "README.md"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
 authors = [{ name = "Mohammad Zarif" }]
-requires-python = ">=3.12"
+requires-python = ">=3.15"
 keywords = ["market-data", "ohlcv", "candles", "stream-processing", "redis-streams", "timescaledb"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -19,9 +19,7 @@ classifiers = [
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
-    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Office/Business :: Financial :: Investment",
     "Typing :: Typed",
 ]
@@ -59,7 +57,7 @@ packages = ["src/mdp"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py315"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "C4", "PT", "PERF", "N", "PL", "PIE", "RET", "ASYNC"]
@@ -73,7 +71,7 @@ known-first-party = ["mdp"]
 
 [tool.mypy]
 strict = true
-python_version = "3.12"
+python_version = "3.15"
 files = ["src", "tests", "bench"]
 mypy_path = "src"
 explicit_package_bases = true

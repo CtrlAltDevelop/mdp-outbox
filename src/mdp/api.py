@@ -63,7 +63,7 @@ def parse_time(value: str) -> int:
             from_ms(ms)  # out of datetime's range: refuse it here, not as a 500 later
             return ms
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except (ValueError, OverflowError):
+    except ValueError, OverflowError:
         raise HTTPException(422, f"not a timestamp: {value!r}") from None
     return to_ms(parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC))
 
@@ -194,7 +194,7 @@ async def _handle(hub: CandleHub, client: Client, known: frozenset[str], text: s
     try:
         request = json.loads(text)
         op, channel = request["op"], request["channel"]
-    except (ValueError, KeyError, TypeError):
+    except ValueError, KeyError, TypeError:
         return {"op": "error", "error": 'expected {"op": ..., "channel": ...}'}
     match = CHANNEL_PATTERN.match(channel) if isinstance(channel, str) else None
     if match is None or match["symbol"] not in known:

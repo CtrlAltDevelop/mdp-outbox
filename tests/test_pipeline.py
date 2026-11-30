@@ -133,7 +133,7 @@ async def test_candles_are_published_on_their_channel(redis: aioredis.Redis) -> 
     assert message is not None
     payload = json.loads(message["data"])
     assert (payload["symbol"], payload["tf"], payload["close"]) == ("BTC-USDT", "1m", "100")
-    await pubsub.aclose()  # type: ignore[no-untyped-call]
+    await pubsub.aclose()
 
 
 async def test_a_late_trade_is_dead_lettered_and_acknowledged(redis: aioredis.Redis) -> None:
