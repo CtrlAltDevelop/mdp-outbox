@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Market Data Pipeline — real-time OHLCV, event-time correct</title>
+  <meta name="description" content="Ingest exchange trades, aggregate them into watermarked OHLCV candles, and serve them over REST and WebSocket. Built on asyncio, Redis Streams, TimescaleDB and FastAPI." />
+  <link rel="stylesheet" href="style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <header class="nav">
+    <div class="nav-brand">
+      <span class="dot"></span>
+      mdp-outbox
+    </div>
+    <nav class="nav-links">
+      <a href="#how-it-works">How it works</a>
+      <a href="#features">Features</a>
+      <a href="#api">API</a>
+      <a href="#quickstart">Quick start</a>
+      <a href="https://github.com/CtrlAltDevelop/mdp-outbox" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow">Binance · Kraken · any matching engine</p>
+        <h1>Trades in. Correct candles out.</h1>
+        <p class="lead">
+          mdp-outbox ingests exchange trades, aggregates them into event-time
+          OHLCV candles across four timeframes, and serves them live over REST
+          and WebSocket — with exactly-once semantics on top of at-least-once
+          delivery.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="#quickstart">Get started</a>
+          <a class="btn btn-ghost" href="https://github.com/CtrlAltDevelop/mdp-outbox" target="_blank" rel="noopener">View source</a>
+        </div>
+        <dl class="stat-row">
+          <div><dt>4</dt><dd>timeframes, live &amp; historical</dd></div>
+          <div><dt>0</dt><dd>candles lost on restart</dd></div>
+          <div><dt>1</dt><dd>transaction per batch commit</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <section id="how-it-works" class="section">
+      <h2>How the data flows</h2>
+      <div class="pipeline">
+        <div class="pipe-step">
+          <h3>Adapters</h3>
+          <p>Binance &amp; Kraken public WebSockets, or any engine publishing JSON over WebSocket or Redis stream. Reconnect with backoff and full jitter.</p>
+        </div>
+        <div class="pipe-arrow">→</div>
+        <div class="pipe-step">
+          <h3>Normalizer</h3>
+          <p>Validates and deduplicates trades before they ever reach the stream. Bad records go to a dead-letter queue, not into your candles.</p>
+        </div>
+        <div class="pipe-arrow">→</div>
+        <div class="pipe-step">
+          <h3>Aggregator</h3>
+          <p>Watermark and allowed lateness turn shuffled, duplicated delivery into the same 1m/5m/1h/1d candles as strictly in-order trades.</p>
+        </div>
+        <div class="pipe-arrow">→</div>
+        <div class="pipe-step">
+          <h3>API</h3>
+          <p>REST for history, a WebSocket hub for live updates — one Redis subscription per channel, fanned out in-process, slow clients cut off.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <h2>Built for restarts, not just happy paths</h2>
+      <div class="feature-grid">
+        <article class="card">
+          <h3>Event-time candles</h3>
+          <p>A watermark with allowed lateness means trades arriving shuffled or duplicated produce the same candles as in-order ones.</p>
+        </article>
+        <article class="card">
+          <h3>Exactly-once effect</h3>
+          <p>A deduplicating trade log, snapshot upserts, and a checkpoint — all committed in one transaction — on top of at-least-once delivery.</p>
+        </article>
+        <article class="card">
+          <h3>Restart without loss</h3>
+          <p>Consumer-group offsets, orphan claiming, and open candles rebuilt from the checkpoint stored in the database.</p>
+        </article>
+        <article class="card">
+          <h3>Gap detection and repair</h3>
+          <p>Missing minutes are detected and backfilled from the exchanges' REST klines endpoints.</p>
+        </article>
+        <article class="card">
+          <h3>Observability included</h3>
+          <p>Prometheus metrics and a provisioned Grafana dashboard ship with the stack from the first run.</p>
+        </article>
+        <article class="card">
+          <h3>asyncio all the way down</h3>
+          <p>Redis Streams for transport, TimescaleDB for storage, FastAPI for the edge — one coherent async stack.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="api" class="section api">
+      <h2>One stream, two ways to read it</h2>
+      <div class="api-grid">
+        <article class="api-card">
+          <div class="api-tag">
+            <span class="verb">GET</span>
+            <code>/v1/candles</code>
+          </div>
+          <p>History, paged by time. 404 for a symbol this deployment doesn't serve, 422 for a bad range.</p>
+          <pre><code>curl '/v1/candles?symbol=BTC-USDT&amp;tf=5m&amp;limit=3'</code></pre>
+          <pre><code>{"symbol":"BTC-USDT","tf":"5m","candles":[
+  {"time":1790380800000,"open":"84106.09",
+   "high":"84110.00","low":"84101.20",
+   "close":"84106.10","volume":"3.46100000",
+   "trades":443,"closed":true}
+]}</code></pre>
+        </article>
+        <article class="api-card">
+          <div class="api-tag">
+            <span class="verb verb-ws">WS</span>
+            <code>/v1/ws</code>
+          </div>
+          <p>Subscribe to <code>candles:{symbol}:{tf}</code>, up to 50 channels per connection. A client more than 256 frames behind is closed with 1013 and should reload.</p>
+          <pre><code>{"op":"subscribe",
+ "channel":"candles:BTC-USDT:1m"}</code></pre>
+          <pre><code>{"channel":"candles:BTC-USDT:1m",
+ "data":{"time":1790446140000,
+  "open":"84106.09","close":"84106.10",
+  "closed":false}}</code></pre>
+        </article>
+      </div>
+      <p class="api-note">
+        Load history over REST, subscribe over WebSocket, then replace or
+        append candles by <code>time</code>. Prices and quantities are always
+        decimal strings &mdash; never floats.
+      </p>
+    </section>
+
+    <section id="sources" class="section sources">
+      <h2>Any source that speaks trades</h2>
+      <div class="source-grid">
+        <article class="card">
+          <h3>Binance &amp; Kraken</h3>
+          <p>Public WebSocket adapters, mapping venue symbols (<code>BTCUSDT</code>, <code>BTC/USD</code>) to the canonical <code>BASE-QUOTE</code> form.</p>
+        </article>
+        <article class="card">
+          <h3>Your matching engine</h3>
+          <p><code>MDP_SOURCE=engine</code> reads trade events over WebSocket or from a Redis stream consumer group &mdash; integer ticks and lots, with configurable field names, price/qty scale and timestamp unit.</p>
+        </article>
+        <article class="card">
+          <h3>Deterministic synthetic</h3>
+          <p>The default <code>docker compose up</code> source, for exercising the whole pipeline &mdash; adapters through API &mdash; without hitting a real exchange.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="observability" class="section observability">
+      <h2>Every stage tells you what it's doing</h2>
+      <div class="obs-grid">
+        <article class="card">
+          <h3>Dead-letter stream</h3>
+          <p>Refused or late trades land in <code>mdp:dlq</code> with a reason (<code>malformed</code>, <code>unknown_symbol</code>, <code>future</code>, <code>late</code>), the stage, source and original payload.</p>
+          <pre><code>redis-cli XREVRANGE mdp:dlq + - COUNT 10</code></pre>
+        </article>
+        <article class="card">
+          <h3>Liveness &amp; readiness</h3>
+          <p><code>GET /healthz</code> for liveness, <code>GET /readyz</code> for readiness &mdash; it pings Redis and the database, and returns 503 if either fails.</p>
+        </article>
+        <article class="card">
+          <h3>Metrics everywhere</h3>
+          <p>The API serves Prometheus metrics on <code>/metrics/</code>; ingest, aggregate and repair workers serve theirs on <code>MDP_METRICS_PORT</code>. A provisioned Grafana dashboard ties it together.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="faq" class="section faq">
+      <h2>Good to know</h2>
+      <div class="faq-list">
+        <details open>
+          <summary>What happens on restart?</summary>
+          <p>Consumer-group offsets, orphan claiming and the per-symbol checkpoint in TimescaleDB rebuild every open candle exactly where it left off &mdash; no replay, no gap.</p>
+        </details>
+        <details>
+          <summary>What if trades arrive out of order?</summary>
+          <p>The aggregator tracks a watermark with allowed lateness. Shuffled or duplicated delivery produces the same candles as strictly in-order trades; anything too late to apply goes to the dead-letter stream instead of silently corrupting a closed candle.</p>
+        </details>
+        <details>
+          <summary>What if a minute has no trades?</summary>
+          <p>No candle is emitted for it &mdash; gaps are gaps, not synthetic flat candles (see ADR 0005).</p>
+        </details>
+        <details>
+          <summary>How do I backfill missing history?</summary>
+          <p><code>mdp repair</code> detects gaps and refills them from the exchange's REST klines endpoint, alongside the live pipeline.</p>
+        </details>
+      </div>
+    </section>
+
+    <section id="quickstart" class="section quickstart">
+      <h2>Quick start</h2>
+      <p>Spins up Redis, TimescaleDB, Prometheus, Grafana, a one-shot schema migration and all three pipeline processes, fed by a deterministic synthetic source for BTC-USDT and ETH-USDT.</p>
+      <pre><code>docker compose up --build</code></pre>
+      <div class="quickstart-links">
+        <div><dt>REST</dt><dd><code>localhost:8000/v1/candles?symbol=BTC-USDT&amp;tf=1m</code></dd></div>
+        <div><dt>WebSocket</dt><dd><code>ws://localhost:8000/v1/ws</code></dd></div>
+        <div><dt>API docs</dt><dd><code>localhost:8000/docs</code></dd></div>
+        <div><dt>Grafana</dt><dd><code>localhost:3000</code></dd></div>
+      </div>
+      <p class="api-note">
+        To follow a real exchange instead, copy <code>.env.example</code> to
+        <code>.env</code>, set <code>MDP_SOURCE</code> and
+        <code>MDP_SYMBOLS</code>, and run gap repair alongside with
+        <code>docker compose --profile repair up --build</code>.
+      </p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-brand">
+      <span class="nav-brand"><span class="dot"></span>mdp-outbox</span>
+      <p>asyncio · Redis Streams · TimescaleDB · FastAPI</p>
+    </div>
+    <div class="footer-links">
+      <a href="https://github.com/CtrlAltDevelop/mdp-outbox" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://pypi.org/project/mdp-outbox/" target="_blank" rel="noopener">PyPI</a>
+      <a href="https://github.com/CtrlAltDevelop/mdp-outbox/actions/workflows/ci.yml" target="_blank" rel="noopener">CI</a>
+      <a href="https://github.com/CtrlAltDevelop/mdp-outbox/releases" target="_blank" rel="noopener">Releases</a>
+    </div>
+    <span class="footer-license">AGPL-3.0 licensed</span>
+  </footer>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>
