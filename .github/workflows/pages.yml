@@ -1,11 +1,12 @@
 name: Deploy landing page
 
 on:
-  pull_request:
+  push:
     branches: [main]
     paths:
-      - 'web/landing/**'
-      - '.github/workflows/pages.yml'
+      - "web/landing/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
