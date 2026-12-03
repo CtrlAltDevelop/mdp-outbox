@@ -7,6 +7,16 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-03
+
+### Changed
+
+- CI runs only on pull requests to `main`; the Pages and release workflows use
+  the current `actions/*` majors.
+
+No change to the candle payload, the WebSocket protocol, the REST parameters or
+any `MDP_*` setting.
+
 ## [0.2.1] - 2026-11-30
 
 ### Added
@@ -90,7 +100,8 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
   whole pipeline on the synthetic source.
 - Benchmarks for aggregator throughput, end-to-end latency and storage.
 
-[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.1.1...v0.1.2
