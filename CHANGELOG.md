@@ -7,6 +7,8 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-08
+
 ### Changed
 
 - Relicense from AGPL-3.0-only to BSD-3-Clause.
@@ -104,7 +106,8 @@ any `MDP_*` setting.
   whole pipeline on the synthetic source.
 - Benchmarks for aggregator throughput, end-to-end latency and storage.
 
-[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.1.2...v0.2.0
