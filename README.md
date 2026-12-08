@@ -7,7 +7,7 @@
 ![FastAPI](https://img.shields.io/badge/fastapi-%E2%89%A50.115-009688)
 [![TimescaleDB](https://img.shields.io/badge/timescaledb-pg16-FDB515)](https://www.timescale.com/ "Candle and trade storage")
 [![Redis](https://img.shields.io/badge/redis-streams-DC382D)](https://redis.io/docs/latest/develop/data-types/streams/ "Transport between ingest and aggregation")
-[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE "AGPL-3.0 License")
+[![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE "BSD-3-Clause License")
 ![Docker](https://img.shields.io/badge/docker-compose-2496ED)
 [![last commit](https://img.shields.io/github/last-commit/CtrlAltDevelop/mdp-outbox)](https://github.com/CtrlAltDevelop/mdp-outbox/commits/main)
 
@@ -437,4 +437,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Changes a
 
 ## License
 
-[AGPL-3.0-only](LICENSE) © 2026 Mohammad Zarif
+[BSD-3-Clause](LICENSE) © 2026 Mohammad Zarif

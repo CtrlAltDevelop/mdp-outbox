@@ -7,6 +7,10 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+### Changed
+
+- Relicense from AGPL-3.0-only to BSD-3-Clause.
+
 ## [0.2.2] - 2026-12-03
 
 ### Changed
