@@ -15,7 +15,7 @@ certifi==2026.11.20
     #   httpx
 click==8.5.1
     # via uvicorn
-fastapi==0.165.0
+fastapi==0.165.2
     # via mdp-outbox
 h11==0.16.0
     # via
@@ -27,11 +27,11 @@ httpcore==1.0.9
     # via httpx
 httpx==0.29.0
     # via mdp-outbox
-idna==3.20
+idna==3.21
     # via
     #   anyio
     #   httpx
-opentelemetry-api==1.45.2
+opentelemetry-api==1.46.1
     # via fastapi
 prometheus-client==0.26.0
     # via mdp-outbox
@@ -48,7 +48,7 @@ pydantic==2.14.4
     #   pydantic-settings
 pydantic-core==2.50.5
     # via pydantic
-pydantic-settings==2.16.3
+pydantic-settings==2.16.4
     # via mdp-outbox
 python-dotenv==1.2.4
     # via pydantic-settings
