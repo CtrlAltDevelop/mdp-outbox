@@ -7,6 +7,16 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+### Changed
+
+- Python 3.12 and later are supported again (0.2.1 had required 3.15).
+- Every dependency is at its latest release, and the minimum versions in
+  `pyproject.toml` are raised to match.
+- CI, releases and the Docker image use Python 3.15.3.
+
+No change to the candle payload, the WebSocket protocol, the REST parameters or
+any `MDP_*` setting.
+
 ## [0.2.3] - 2026-12-08
 
 ### Changed
