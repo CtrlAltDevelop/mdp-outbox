@@ -75,7 +75,7 @@ typing-inspection==0.4.5
     #   pydantic-settings
 tzdata==2026.6 ; sys_platform == 'win32'
     # via psycopg
-uvicorn==0.56.0
+uvicorn==0.57.0
     # via mdp-outbox
 websockets==17.4
     # via mdp-outbox
