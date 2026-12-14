@@ -16,7 +16,7 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Annotated, Any, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
 import redis.asyncio as aioredis
 from fastapi import (
@@ -37,6 +37,7 @@ from prometheus_client import make_asgi_app
 from pydantic import BaseModel
 
 from mdp import __version__
+from mdp.fill import fill_flat
 from mdp.hub import CHANNEL_PATTERN, CandleHub, Client, ClientTooSlowError
 from mdp.schema import Candle, DecimalStr
 from mdp.storage import CandleReader
@@ -63,6 +64,10 @@ class CandlesResponse(BaseModel):
     symbol: str
     tf: Timeframe
     candles: list[Candle]
+
+
+class FilledCandlesResponse(CandlesResponse):
+    filled: list[int]  # the `time` of every candle that was made up
 
 
 def parse_time(value: str) -> int:
@@ -168,11 +173,13 @@ async def candles(
     start: Annotated[str | None, Query(alias="from")] = None,
     end: Annotated[str | None, Query(alias="to")] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 1_000,
-) -> CandlesResponse:
+    fill: Literal["flat"] | None = None,
+) -> FilledCandlesResponse | CandlesResponse:
     """Candles with ``from <= time < to``, oldest first.
 
     ``from`` and ``to`` take epoch milliseconds or ISO 8601. ``to`` defaults to
-    now and ``from`` to ``limit`` buckets before ``to``.
+    now and ``from`` to ``limit`` buckets before ``to``. ``fill=flat`` adds flat,
+    zero-volume candles between real ones and lists them in ``filled``.
     """
     state = request.app.state
     _known_symbol(request, symbol)
@@ -181,7 +188,18 @@ async def candles(
     if start_ms >= end_ms:
         raise HTTPException(422, "`from` must be before `to`")
     rows = await state.store.get_candles(symbol, tf, start_ms, end_ms, limit)
-    return CandlesResponse(symbol=symbol, tf=tf, candles=rows)
+    if fill is None:
+        return CandlesResponse(symbol=symbol, tf=tf, candles=rows)
+    rows, filled = fill_flat(
+        rows,
+        tf,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        limit=limit,
+        previous=await state.store.latest_candle(symbol, tf, before_ms=start_ms),
+        newest=await state.store.latest_candle(symbol, tf),
+    )
+    return FilledCandlesResponse(symbol=symbol, tf=tf, candles=rows, filled=filled)
 
 
 @router.get("/v1/ticker")

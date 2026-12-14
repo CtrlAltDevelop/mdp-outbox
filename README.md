@@ -206,6 +206,14 @@ API key for that.
 | `from` | optional | epoch ms or ISO 8601; defaults to `limit` buckets before `to` |
 | `to` | optional | epoch ms or ISO 8601, exclusive; defaults to now |
 | `limit` | optional | 1 to 5000, default 1000 |
+| `fill` | optional | `flat` fills holes; off by default |
+
+With `fill=flat`, a bucket with no candle gets one at the previous close with
+zero volume and `trades: 0`, and the response lists those in `filled` (epoch
+ms). It is made at read time; storage keeps the gap (ADR 0005). It cannot tell a
+quiet market from a past outage, which is why it is opt-in and marked, but it
+never extends past the newest stored candle, so a feed that is down now is not
+hidden. `limit` counts filled candles too.
 
 ```bash
 curl 'http://localhost:8000/v1/candles?symbol=BTC-USDT&tf=5m&from=2026-09-26T00:00:00Z&limit=3'
