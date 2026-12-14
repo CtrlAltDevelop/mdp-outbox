@@ -9,6 +9,9 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ### Added
 
+- Candles carry `buy_volume` and `sell_volume` (**candle payload change**),
+  `null` when the source cannot supply the taker's side. `mdp migrate` adds the
+  `candles.buy_volume` column; old checkpoints load as unknown.
 - Subscribing to a WebSocket channel now sends the current candle after the
   `subscribed` reply (**WebSocket protocol change**).
 - Optional API key (`MDP_API_KEY`, off by default) for `/v1` REST and the

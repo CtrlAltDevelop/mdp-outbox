@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS candles (
     PRIMARY KEY (symbol, tf, bucket)
 );
 SELECT create_hypertable('candles', by_range('bucket', INTERVAL '7 days'), if_not_exists => TRUE);
+-- The taker-buy part of `volume`; NULL where it is unknown (rows written before
+-- this column existed, and history from venues that do not report sides).
+ALTER TABLE candles ADD COLUMN IF NOT EXISTS buy_volume numeric;
 
 -- The aggregator's checkpoint: watermark and open buckets per symbol, written
 -- in the same transaction as the candles it produced.

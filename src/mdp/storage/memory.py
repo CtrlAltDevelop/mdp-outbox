@@ -105,6 +105,7 @@ class MemoryStore:
                 groups.setdefault(tf.floor(time), []).append(candle)
         for bucket, minutes in groups.items():
             minutes.sort(key=lambda c: c.time)
+            buys = [c.buy_volume for c in minutes if c.buy_volume is not None]
             self.candles[(symbol, tf, bucket)] = Candle(
                 symbol=symbol,
                 tf=tf,
@@ -115,6 +116,8 @@ class MemoryStore:
                 close=minutes[-1].close,
                 volume=sum((c.volume for c in minutes), Decimal(0)),
                 quote_volume=sum((c.quote_volume for c in minutes), Decimal(0)),
+                # A split over only some of the minutes would understate both sides.
+                buy_volume=sum(buys, Decimal(0)) if len(buys) == len(minutes) else None,
                 trades=sum(c.trades for c in minutes),
                 closed=True,
             )

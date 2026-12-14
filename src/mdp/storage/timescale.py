@@ -33,15 +33,18 @@ RETURNING source, trade_id
 # (a repair, a backfill) may overwrite it, never a stale open one.
 _UPSERT_CANDLES = """
 INSERT INTO candles
-    (symbol, tf, bucket, open, high, low, close, volume, quote_volume, trades, closed)
+    (symbol, tf, bucket, open, high, low, close, volume, quote_volume, buy_volume, trades,
+     closed)
 SELECT * FROM unnest(
     %s::text[], %s::text[], %s::timestamptz[], %s::numeric[], %s::numeric[],
-    %s::numeric[], %s::numeric[], %s::numeric[], %s::numeric[], %s::bigint[], %s::boolean[]
+    %s::numeric[], %s::numeric[], %s::numeric[], %s::numeric[], %s::numeric[],
+    %s::bigint[], %s::boolean[]
 )
 ON CONFLICT (symbol, tf, bucket) DO UPDATE SET
     open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low, close = EXCLUDED.close,
     volume = EXCLUDED.volume, quote_volume = EXCLUDED.quote_volume,
-    trades = EXCLUDED.trades, closed = EXCLUDED.closed, updated_at = now()
+    buy_volume = EXCLUDED.buy_volume, trades = EXCLUDED.trades, closed = EXCLUDED.closed,
+    updated_at = now()
 WHERE NOT candles.closed OR EXCLUDED.closed
 """
 
@@ -51,7 +54,8 @@ ON CONFLICT (symbol) DO UPDATE SET state = EXCLUDED.state, updated_at = now()
 """
 
 _SELECT_CANDLES = """
-SELECT symbol, tf, bucket, open, high, low, close, volume, quote_volume, trades, closed
+SELECT symbol, tf, bucket, open, high, low, close, volume, quote_volume, buy_volume, trades,
+       closed
 FROM candles
 WHERE symbol = %s AND tf = %s AND bucket >= %s AND bucket < %s
 ORDER BY bucket
@@ -59,7 +63,8 @@ LIMIT %s
 """
 
 _SELECT_LATEST = """
-SELECT symbol, tf, bucket, open, high, low, close, volume, quote_volume, trades, closed
+SELECT symbol, tf, bucket, open, high, low, close, volume, quote_volume, buy_volume, trades,
+       closed
 FROM candles
 WHERE symbol = %s AND tf = %s AND bucket < coalesce(%s::timestamptz, 'infinity')
 ORDER BY bucket DESC
@@ -84,17 +89,19 @@ ORDER BY g
 # latest bucket, which is exactly a candle's open and close.
 _ROLLUP = """
 INSERT INTO candles
-    (symbol, tf, bucket, open, high, low, close, volume, quote_volume, trades, closed)
+    (symbol, tf, bucket, open, high, low, close, volume, quote_volume, buy_volume, trades,
+     closed)
 SELECT symbol, %(tf)s, time_bucket(%(width)s, bucket) AS b,
        first(open, bucket), max(high), min(low), last(close, bucket),
-       sum(volume), sum(quote_volume), sum(trades), true
+       sum(volume), sum(quote_volume),
+       CASE WHEN count(buy_volume) = count(*) THEN sum(buy_volume) END, sum(trades), true
 FROM candles
 WHERE symbol = %(symbol)s AND tf = '1m' AND bucket >= %(start)s AND bucket < %(end)s
 GROUP BY symbol, b
 ON CONFLICT (symbol, tf, bucket) DO UPDATE SET
     open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low, close = EXCLUDED.close,
     volume = EXCLUDED.volume, quote_volume = EXCLUDED.quote_volume,
-    trades = EXCLUDED.trades, closed = true, updated_at = now()
+    buy_volume = EXCLUDED.buy_volume, trades = EXCLUDED.trades, closed = true, updated_at = now()
 """
 
 
@@ -152,6 +159,7 @@ class _TimescaleTransaction:
                 [c.close for c in candles],
                 [c.volume for c in candles],
                 [c.quote_volume for c in candles],
+                [c.buy_volume for c in candles],
                 [c.trades for c in candles],
                 [c.closed for c in candles],
             ),
@@ -162,7 +170,7 @@ class _TimescaleTransaction:
 
 
 def _candle(row: tuple[Any, ...]) -> Candle:
-    symbol, tf, bucket, o, h, lo, c, volume, quote_volume, trades, closed = row
+    symbol, tf, bucket, o, h, lo, c, volume, quote_volume, buy_volume, trades, closed = row
     return Candle(
         symbol=symbol,
         tf=Timeframe(tf),
@@ -173,6 +181,7 @@ def _candle(row: tuple[Any, ...]) -> Candle:
         close=c,
         volume=volume,
         quote_volume=quote_volume,
+        buy_volume=buy_volume,
         trades=trades,
         closed=closed,
     )

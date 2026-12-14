@@ -152,6 +152,8 @@ Every adapter produces this, and it is what travels through the stream.
   "close": "84106.10",
   "volume": "3.46100000",
   "quote_volume": "291182.10406440",
+  "buy_volume": "2.10400000",
+  "sell_volume": "1.35700000",
   "trades": 443,
   "closed": false
 }
@@ -162,6 +164,10 @@ Every adapter produces this, and it is what travels through the stream.
 - `closed` becomes `true` once the watermark passes the bucket's end, and the
   candle does not change after that. Until then, each update replaces the
   previous one with the same `time`.
+- `buy_volume` and `sell_volume` split `volume` by the taker's side. Both are
+  `null` when it is unknown: Kraken history, candles stored before this split
+  existed, a candle that was open during that upgrade, and any higher timeframe
+  rolled up from such a minute.
 - A minute with no trades has no candle (see ADR 0005).
 
 In TimescaleDB, `candles` is a hypertable keyed on `(symbol, tf, bucket)`,

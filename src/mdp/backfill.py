@@ -82,7 +82,8 @@ class BinanceKlines:
 
 
 def parse_binance_klines(symbol: str, rows: list[list[Any]], end_ms: int) -> list[Candle]:
-    # [open time, open, high, low, close, volume, close time, quote volume, trades, ...]
+    # [open time, open, high, low, close, volume, close time, quote volume, trades,
+    #  taker buy base volume, ...]
     return [
         Candle(
             symbol=symbol,
@@ -94,6 +95,7 @@ def parse_binance_klines(symbol: str, rows: list[list[Any]], end_ms: int) -> lis
             close=Decimal(row[4]),
             volume=Decimal(row[5]),
             quote_volume=Decimal(row[7]),
+            buy_volume=Decimal(row[9]),
             trades=int(row[8]),
             closed=True,
         )

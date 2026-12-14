@@ -123,6 +123,8 @@ def test_candles_in_a_range_oldest_first(api: Harness) -> None:
         "close": "100",
         "volume": "1.5",
         "quote_volume": "150.0",
+        "buy_volume": None,
+        "sell_volume": None,
         "trades": 3,
         "closed": True,
     }

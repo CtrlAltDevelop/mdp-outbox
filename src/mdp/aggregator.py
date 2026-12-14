@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from mdp.schema import Candle, Trade
+from mdp.schema import Candle, Side, Trade
 from mdp.timeframes import BASE_TIMEFRAME, TIMEFRAMES, Timeframe
 
 type OrderKey = tuple[int, int, str, str]
@@ -44,6 +44,7 @@ type BucketKey = tuple[int, int]
 
 
 _BASE_MS = BASE_TIMEFRAME.ms
+_NOTHING = Decimal(0)
 
 
 def _order_key(trade: Trade) -> OrderKey:
@@ -67,6 +68,7 @@ class CandleBuilder:
     close: Decimal
     volume: Decimal
     quote_volume: Decimal
+    buy_volume: Decimal | None  # None: restored from a checkpoint that did not record it
     trades: int
     first: OrderKey
     last: OrderKey
@@ -85,6 +87,7 @@ class CandleBuilder:
             close=trade.price,
             volume=trade.qty,
             quote_volume=notional,
+            buy_volume=trade.qty if trade.side is Side.BUY else _NOTHING,
             trades=1,
             first=key,
             last=key,
@@ -108,6 +111,8 @@ class CandleBuilder:
             self.last, self.close = key, price
         self.volume += trade.qty
         self.quote_volume += notional
+        if trade.side is Side.BUY and self.buy_volume is not None:
+            self.buy_volume += trade.qty
         self.trades += 1
 
     def to_state(self) -> dict[str, Any]:
@@ -117,6 +122,7 @@ class CandleBuilder:
             "ohlc": [str(self.open), str(self.high), str(self.low), str(self.close)],
             "volume": str(self.volume),
             "quote_volume": str(self.quote_volume),
+            "buy_volume": None if self.buy_volume is None else str(self.buy_volume),
             "trades": self.trades,
             "first": list(self.first),
             "last": list(self.last),
@@ -126,6 +132,7 @@ class CandleBuilder:
     def from_state(cls, symbol: str, data: dict[str, Any]) -> CandleBuilder:
         o, h, lo, c = (Decimal(v) for v in data["ohlc"])
         first, last = data["first"], data["last"]
+        buy = data.get("buy_volume")  # absent in checkpoints written before the split
         return cls(
             symbol=symbol,
             tf=Timeframe(data["tf"]),
@@ -136,6 +143,7 @@ class CandleBuilder:
             close=c,
             volume=Decimal(data["volume"]),
             quote_volume=Decimal(data["quote_volume"]),
+            buy_volume=None if buy is None else Decimal(buy),
             trades=data["trades"],
             first=(first[0], first[1], first[2], first[3]),
             last=(last[0], last[1], last[2], last[3]),
@@ -152,6 +160,7 @@ class CandleBuilder:
             close=self.close,
             volume=self.volume,
             quote_volume=self.quote_volume,
+            buy_volume=self.buy_volume,
             trades=self.trades,
             closed=closed,
         )
