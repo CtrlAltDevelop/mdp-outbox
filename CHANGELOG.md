@@ -20,6 +20,9 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 - Optional API key (`MDP_API_KEY`, off by default) for `/v1` REST and the
   WebSocket: `X-API-Key` header, or an `auth` first message on the WebSocket.
 - CORS allow-list for browser clients (`MDP_CORS_ORIGINS`, off by default).
+- Coinbase: `MDP_SOURCE=coinbase` and `MDP_REPAIR_SOURCE=coinbase` (public
+  endpoints, no key). Its history has no trade count (`trades: 0`), an
+  approximated `quote_volume` and unknown buy/sell volume.
 - `fill=flat` on `/v1/candles` (opt-in): flat candles between real ones, listed
   in a `filled` field. Without it the response and storage are as before.
 - `GET /v1/ticker`: last price and 24h change, high, low and volume.

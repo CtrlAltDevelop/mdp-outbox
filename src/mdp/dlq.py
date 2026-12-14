@@ -19,7 +19,7 @@ from pydantic import ValidationError
 
 from mdp.normalizer import Normalizer, RejectReason, SourceEvent
 from mdp.schema import Trade
-from mdp.sources import binance, engine, kraken
+from mdp.sources import binance, coinbase, engine, kraken
 from mdp.streams import DLQ_STREAM, encode_trade, trades_stream
 
 _PAGE = 500
@@ -100,6 +100,8 @@ def decode(
             return binance.parse_message(payload, {binance.venue_symbol(s): s for s in symbols})
         case "kraken":
             return kraken.parse_message(payload, {kraken.venue_symbol(s): s for s in symbols})
+        case "coinbase":
+            return coinbase.parse_message(payload, {s: s for s in symbols})
         case "engine":
             return engine.parse_message(payload, fmt, engine.symbol_lookup(symbols))
         case _:

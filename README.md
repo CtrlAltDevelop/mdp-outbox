@@ -23,7 +23,7 @@ WebSocket. Built on asyncio, Redis Streams, TimescaleDB and FastAPI.
   log, snapshot upserts and a checkpoint, all committed in one transaction.
 - **Restart without loss**: consumer-group offsets, orphan claiming, and open
   candles rebuilt from the checkpoint in the database.
-- **Adapters** for Binance and Kraken public WebSockets (reconnect with backoff
+- **Adapters** for Binance, Kraken and Coinbase public WebSockets (reconnect with backoff
   and full jitter, heartbeat watchdog) and for any matching engine that
   publishes JSON over WebSocket or a Redis stream.
 - **Gap detection and repair** from the exchanges' REST klines.
@@ -38,6 +38,7 @@ flowchart LR
     subgraph sources[Sources]
         BN[Binance WS]
         KR[Kraken WS]
+        CB[Coinbase WS]
         EN[Matching engine<br/>WS or Redis stream]
         SY[Synthetic]
     end
@@ -92,8 +93,8 @@ Host ports can be moved with `MDP_API_PORT`, `MDP_GRAFANA_PORT` and
 and set:
 
 ```bash
-MDP_SOURCE=binance            # or kraken
-MDP_SYMBOLS=BTC-USDT,ETH-USDT # Kraken: BTC-USD,ETH-USD
+MDP_SOURCE=binance            # or kraken, coinbase
+MDP_SYMBOLS=BTC-USDT,ETH-USDT # Kraken, Coinbase: BTC-USD,ETH-USD
 ```
 
 Then start gap repair alongside: `docker compose --profile repair up --build`.
@@ -165,7 +166,7 @@ Every adapter produces this, and it is what travels through the stream.
   candle does not change after that. Until then, each update replaces the
   previous one with the same `time`.
 - `buy_volume` and `sell_volume` split `volume` by the taker's side. Both are
-  `null` when it is unknown: Kraken history, candles stored before this split
+  `null` when it is unknown: Kraken and Coinbase history, candles stored before this split
   existed, a candle that was open during that upgrade, and any higher timeframe
   rolled up from such a minute.
 - A minute with no trades has no candle (see ADR 0005).
@@ -328,6 +329,14 @@ final channel = WebSocketChannel.connect(Uri.parse('ws://localhost:8000/v1/ws'))
   ..sink.add(jsonEncode({'op': 'subscribe', 'channel': 'candles:BTC-USDT:1m'}));
 ```
 
+## Coinbase
+
+`MDP_SOURCE=coinbase` follows the public Coinbase Exchange feed
+(`matches` and `heartbeat` channels), and `MDP_REPAIR_SOURCE=coinbase` uses its
+public `GET /products/{product_id}/candles` for `repair` and `backfill`. Neither
+needs a key. Symbols are Coinbase product ids, e.g. `BTC-USD`. See the known
+limitations for what its history lacks.
+
 ## The matching engine adapter
 
 `MDP_SOURCE=engine` reads trade events from an engine over WebSocket
@@ -430,7 +439,7 @@ What the suite pins down:
   an uninterrupted run. A restart in the middle of a minute closes that minute
   correctly.
 - Adapter contract tests replay frames recorded from the live Binance and
-  Kraken feeds and REST APIs. Nothing in the suite touches the network.
+  Kraken feeds and REST APIs, and from Coinbase's. Nothing in the suite touches the network.
 - The reconnect loop's backoff, resubscription and silence watchdog; the
   hub's shared subscriptions and slow-client cut-off; the REST and WebSocket
   APIs.
@@ -461,6 +470,10 @@ What the suite pins down:
 - **Redis bounds retention.** An aggregator down long enough for its stream to
   be trimmed loses those trades. Gap repair can refill the minutes only for
   exchanges with a klines API.
+- **Coinbase history is thinner.** Its candles carry no trade count (stored as
+  `trades: 0`) and no quote volume (approximated as `(high + low + close) / 3 *
+  volume`), and no taker side. Its WebSocket may drop messages; repair fills
+  only minutes with no candle at all, so use `mdp backfill` over a suspect range.
 - **Repair coverage.** Kraken's OHLC endpoint serves only its latest 720
   minutes. The synthetic and engine sources have no history to repair from.
 - **Pub/sub is fire-and-forget.** A WebSocket client can miss updates during a
@@ -477,7 +490,7 @@ src/mdp/
   schema.py         Trade and Candle, the two wire shapes
   timeframes.py     bucket arithmetic in epoch milliseconds
   normalizer.py     validation, dedup window, rejection reasons
-  sources/          Binance, Kraken, matching engine, synthetic; the reconnecting feed
+  sources/          Binance, Kraken, Coinbase, matching engine, synthetic; the reconnecting feed
   ingest.py         source to Redis stream
   aggregator.py     the stateful, I/O-free candle aggregator
   aggregation.py    the service around it: read, transact, publish, acknowledge

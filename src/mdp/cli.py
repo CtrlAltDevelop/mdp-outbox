@@ -34,12 +34,20 @@ from prometheus_client import start_http_server
 from mdp import dlq, status
 from mdp.aggregation import AggregationService
 from mdp.api import Backend, create_app, parse_time
-from mdp.backfill import Backfiller, BinanceKlines, KlineSource, KrakenKlines, repair_forever
+from mdp.backfill import (
+    Backfiller,
+    BinanceKlines,
+    CoinbaseKlines,
+    KlineSource,
+    KrakenKlines,
+    repair_forever,
+)
 from mdp.config import Settings
 from mdp.ingest import IngestService
 from mdp.normalizer import Normalizer, RejectReason
 from mdp.sources import TradeSource
 from mdp.sources.binance import BinanceSource
+from mdp.sources.coinbase import CoinbaseSource
 from mdp.sources.engine import EngineFormat, EngineSource
 from mdp.sources.kraken import KrakenSource
 from mdp.sources.synthetic import SyntheticSource
@@ -65,6 +73,8 @@ def build_source(settings: Settings) -> TradeSource:
             return BinanceSource(symbols)
         case "kraken":
             return KrakenSource(symbols)
+        case "coinbase":
+            return CoinbaseSource(symbols)
         case "engine":
             fmt = engine_format(settings)
             url = urlsplit(settings.engine_url)
@@ -151,7 +161,13 @@ async def api(settings: Settings) -> None:
 
 
 def kline_source(settings: Settings, http: httpx.AsyncClient) -> KlineSource:
-    return BinanceKlines(http) if settings.repair_source == "binance" else KrakenKlines(http)
+    match settings.repair_source:
+        case "binance":
+            return BinanceKlines(http)
+        case "kraken":
+            return KrakenKlines(http)
+        case "coinbase":
+            return CoinbaseKlines(http)
 
 
 async def repair(settings: Settings, *, once: bool) -> None:
