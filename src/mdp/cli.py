@@ -121,7 +121,12 @@ async def api(settings: Settings) -> None:
             await redis.aclose()
             await store.close()
 
-    app = create_app(resources, settings.symbols, api_key=settings.api_key.get_secret_value())
+    app = create_app(
+        resources,
+        settings.symbols,
+        api_key=settings.api_key.get_secret_value(),
+        cors_origins=settings.cors_origins,
+    )
     config = uvicorn.Config(
         app, host=settings.api_host, port=settings.api_port, log_level=uvicorn_log_level(settings)
     )

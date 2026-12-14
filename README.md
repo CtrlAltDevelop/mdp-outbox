@@ -180,6 +180,11 @@ accepted in the URL, so it stays out of access logs. `/healthz`, `/readyz`,
 `/metrics/` and `/docs` stay open. It is a shared secret, not TLS: without TLS
 in front, it travels in clear text.
 
+**CORS (optional).** `MDP_CORS_ORIGINS` is a comma-separated list of browser
+origins allowed to call the REST API; empty, the default, sends no CORS headers.
+It does not restrict WebSockets, which browsers do not subject to CORS: use the
+API key for that.
+
 
 ### `GET /v1/candles`
 

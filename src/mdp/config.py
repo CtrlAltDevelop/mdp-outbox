@@ -50,6 +50,18 @@ class Settings(BaseSettings):
     )
     metrics_port: int = 9100
 
+    cors_origins: Annotated[list[str], NoDecode] = Field(
+        default_factory=list, description="browser origins allowed to call REST; empty is off"
+    )
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _split_origins(cls, value: object) -> object:
+        if isinstance(value, str):
+            # An Origin header never ends in "/", so a pasted URL must not either.
+            return [part.strip().rstrip("/") for part in value.split(",") if part.strip()]
+        return value
+
     @field_validator("symbols", mode="before")
     @classmethod
     def _split_symbols(cls, value: object) -> object:

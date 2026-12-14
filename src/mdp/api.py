@@ -29,6 +29,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from prometheus_client import make_asgi_app
@@ -100,7 +101,13 @@ router = APIRouter()  # data: behind the API key, when one is set
 public = APIRouter()  # probes, and the WebSocket, which checks the key itself
 
 
-def create_app(resources: Resources, symbols: Sequence[str], *, api_key: str = "") -> FastAPI:
+def create_app(
+    resources: Resources,
+    symbols: Sequence[str],
+    *,
+    api_key: str = "",
+    cors_origins: Sequence[str] = (),
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with resources() as (store, redis):
@@ -114,6 +121,13 @@ def create_app(resources: Resources, symbols: Sequence[str], *, api_key: str = "
 
     app = FastAPI(title="Market Data Pipeline", version=__version__, lifespan=lifespan)
     app.state.symbols = frozenset(symbols)
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(cors_origins),
+            allow_methods=["GET"],
+            allow_headers=[API_KEY_HEADER],
+        )
     app.state.api_key = api_key
     app.include_router(router, dependencies=[Depends(_require_key)])
     app.include_router(public)
