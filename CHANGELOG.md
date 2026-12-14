@@ -9,6 +9,8 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ### Added
 
+- Optional API key (`MDP_API_KEY`, off by default) for `/v1` REST and the
+  WebSocket: `X-API-Key` header, or an `auth` first message on the WebSocket.
 - `mdp dlq list` and `mdp dlq replay` for the dead-letter stream. Replay skips
   `late` entries and deletes an entry only after its trades were written back.
 

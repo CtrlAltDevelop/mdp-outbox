@@ -171,6 +171,16 @@ kept for seven days, and `aggregator_state` is the per-symbol checkpoint. See
 
 ## API
 
+**API key (optional).** With `MDP_API_KEY` set (ASCII), every `/v1` request
+needs it: REST in the `X-API-Key` header (401 otherwise); the WebSocket in the
+same header or, from a browser, which cannot set one, as the first message
+`{"op": "auth", "key": "..."}`, answered with `{"op": "authenticated"}`. A wrong
+key, or ten seconds of silence, closes the socket with code 1008. It is never
+accepted in the URL, so it stays out of access logs. `/healthz`, `/readyz`,
+`/metrics/` and `/docs` stay open. It is a shared secret, not TLS: without TLS
+in front, it travels in clear text.
+
+
 ### `GET /v1/candles`
 
 | Parameter | | |
@@ -412,8 +422,9 @@ What the suite pins down:
 - **Pub/sub is fire-and-forget.** A WebSocket client can miss updates during a
   Redis blip, including a candle's closing snapshot. The next update corrects
   an open candle, and REST has the closed one.
-- **No authentication or TLS** on the API, and the compose file's credentials
-  are demo values. Put it behind a gateway before exposing it.
+- **No TLS** on the API, authentication is one optional shared key, and the
+  compose file's credentials are demo values. Put it behind a gateway before
+  exposing it.
 
 ## Project layout
 

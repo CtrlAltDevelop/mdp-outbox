@@ -15,8 +15,10 @@ Only the latest release is supported.
 The pipeline reads **public** market data and holds no secrets beyond its own
 database and Redis credentials. Its security boundaries are these:
 
-- **The API has no authentication and no TLS.** It is meant to sit behind a
-  gateway that provides both. Do not expose port 8000 to the internet as it is.
+- **The API has no TLS, and no authentication unless `MDP_API_KEY` is set** (one
+  shared key for `/v1`; health, metrics and docs stay open). It is meant to sit
+  behind a gateway that provides TLS. Do not expose port 8000 to the internet as
+  it is.
 - **The compose credentials are demo values.** Set `POSTGRES_PASSWORD` and
   `GRAFANA_ADMIN_PASSWORD` in `.env` before running the stack anywhere shared,
   and keep Redis and TimescaleDB off public networks. The compose file does

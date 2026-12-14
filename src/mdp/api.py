@@ -9,6 +9,7 @@ snapshot of the same candle, so there is no gap to stitch.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 from collections.abc import AsyncIterator, Callable, Sequence
@@ -19,14 +20,17 @@ from typing import Annotated, Any, Protocol
 import redis.asyncio as aioredis
 from fastapi import (
     APIRouter,
+    Depends,
     FastAPI,
     HTTPException,
     Query,
     Request,
+    Security,
     WebSocket,
     WebSocketDisconnect,
 )
 from fastapi.responses import JSONResponse
+from fastapi.security import APIKeyHeader
 from prometheus_client import make_asgi_app
 from pydantic import BaseModel
 
@@ -40,6 +44,10 @@ log = logging.getLogger(__name__)
 
 MAX_LIMIT = 5_000
 MAX_CHANNELS_PER_CLIENT = 50
+API_KEY_HEADER = "X-API-Key"
+AUTH_TIMEOUT_S = 10.0
+_UNAUTHORIZED = {"op": "error", "error": "unauthorized"}
+_api_key_header = APIKeyHeader(name=API_KEY_HEADER, auto_error=False)
 
 
 class Backend(CandleReader, Protocol):
@@ -73,10 +81,26 @@ class SymbolsResponse(BaseModel):
     timeframes: list[Timeframe]
 
 
-router = APIRouter()
+def _matches(expected: str, given: object) -> bool:
+    """Constant-time comparison, so response times do not leak the key."""
+    if not isinstance(given, str):
+        return False
+    return hmac.compare_digest(given.encode(errors="surrogatepass"), expected.encode())
 
 
-def create_app(resources: Resources, symbols: Sequence[str]) -> FastAPI:
+def _require_key(
+    request: Request, given: Annotated[str | None, Security(_api_key_header)] = None
+) -> None:
+    expected: str = request.app.state.api_key
+    if expected and not _matches(expected, given):
+        raise HTTPException(401, "missing or wrong API key")
+
+
+router = APIRouter()  # data: behind the API key, when one is set
+public = APIRouter()  # probes, and the WebSocket, which checks the key itself
+
+
+def create_app(resources: Resources, symbols: Sequence[str], *, api_key: str = "") -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with resources() as (store, redis):
@@ -90,7 +114,9 @@ def create_app(resources: Resources, symbols: Sequence[str]) -> FastAPI:
 
     app = FastAPI(title="Market Data Pipeline", version=__version__, lifespan=lifespan)
     app.state.symbols = frozenset(symbols)
-    app.include_router(router)
+    app.state.api_key = api_key
+    app.include_router(router, dependencies=[Depends(_require_key)])
+    app.include_router(public)
     app.mount("/metrics", make_asgi_app())
     return app
 
@@ -127,13 +153,13 @@ async def symbols(request: Request) -> SymbolsResponse:
     return SymbolsResponse(symbols=sorted(request.app.state.symbols), timeframes=list(Timeframe))
 
 
-@router.get("/healthz")
+@public.get("/healthz")
 async def healthz() -> dict[str, str]:
     """Liveness: the process is up and serving."""
     return {"status": "ok"}
 
 
-@router.get("/readyz")
+@public.get("/readyz")
 async def readyz(request: Request) -> JSONResponse:
     """Readiness: Redis and the database both answer."""
     state = request.app.state
@@ -148,10 +174,21 @@ async def readyz(request: Request) -> JSONResponse:
     return JSONResponse({"ready": ready, **checks}, status_code=200 if ready else 503)
 
 
-@router.websocket("/v1/ws")
+@public.websocket("/v1/ws")
 async def ws(socket: WebSocket) -> None:
-    """Subscribe with ``{"op": "subscribe", "channel": "candles:BTC-USDT:1m"}``."""
+    """Subscribe with ``{"op": "subscribe", "channel": "candles:BTC-USDT:1m"}``.
+
+    With an API key set, send it as the ``X-API-Key`` header, or (browsers cannot
+    set one) as a first message: ``{"op": "auth", "key": "..."}``.
+    """
+    expected: str = socket.app.state.api_key
+    given = socket.headers.get(API_KEY_HEADER) if expected else None
+    if given is not None and not _matches(expected, given):
+        await socket.close(code=1008)  # before accept: the handshake gets a 403
+        return
     await socket.accept()
+    if expected and given is None and not await _authenticate(socket, expected):
+        return
     hub: CandleHub = socket.app.state.hub
     symbols: frozenset[str] = socket.app.state.symbols
     client = hub.connect()
@@ -168,6 +205,23 @@ async def ws(socket: WebSocket) -> None:
         # it ended with, the client must still leave the hub.
         await asyncio.gather(writer, return_exceptions=True)
         await hub.disconnect(client)
+
+
+async def _authenticate(socket: WebSocket, expected: str) -> bool:
+    """Wait for the ``auth`` message; anything else, or silence, closes the socket."""
+    try:
+        request = json.loads(await asyncio.wait_for(_receive_text(socket), AUTH_TIMEOUT_S))
+        authorized = request["op"] == "auth" and _matches(expected, request["key"])
+    except WebSocketDisconnect:
+        return False
+    except (TimeoutError, ValueError, KeyError, TypeError):
+        authorized = False
+    if not authorized:
+        await socket.send_text(json.dumps(_UNAUTHORIZED))
+        await socket.close(code=1008)
+        return False
+    await socket.send_text(json.dumps({"op": "authenticated"}))
+    return True
 
 
 async def _receive_text(socket: WebSocket) -> str:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 type SourceName = Literal["synthetic", "binance", "kraken", "engine"]
@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     # Serving
     api_host: str = "0.0.0.0"  # a container listens on every interface
     api_port: int = 8000
+    api_key: SecretStr = Field(
+        default=SecretStr(""), description="require this key on /v1; empty turns it off"
+    )
     metrics_port: int = 9100
 
     @field_validator("symbols", mode="before")

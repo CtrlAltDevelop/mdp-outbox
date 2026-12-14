@@ -102,6 +102,14 @@ async def aggregate(settings: Settings) -> None:
             await store.close()
 
 
+def uvicorn_log_level(settings: Settings) -> str:
+    """Below ``info`` uvicorn logs headers and frames, which carry the API key."""
+    level = settings.log_level.lower()
+    if settings.api_key.get_secret_value() and level in ("debug", "trace"):
+        return "info"
+    return level
+
+
 async def api(settings: Settings) -> None:
     @asynccontextmanager
     async def resources() -> AsyncIterator[tuple[Backend, aioredis.Redis]]:
@@ -113,9 +121,9 @@ async def api(settings: Settings) -> None:
             await redis.aclose()
             await store.close()
 
-    app = create_app(resources, settings.symbols)
+    app = create_app(resources, settings.symbols, api_key=settings.api_key.get_secret_value())
     config = uvicorn.Config(
-        app, host=settings.api_host, port=settings.api_port, log_level=settings.log_level.lower()
+        app, host=settings.api_host, port=settings.api_port, log_level=uvicorn_log_level(settings)
     )
     await uvicorn.Server(config).serve()
 

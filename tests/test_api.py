@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Any
 
 import fakeredis
 import pytest
@@ -63,7 +64,7 @@ class Harness:
         self.publisher.publish(candle_channel(candle.symbol, candle.tf), candle.model_dump_json())
 
 
-def harness(store: MemoryStore) -> Iterator[Harness]:
+def harness(store: MemoryStore, **app_options: Any) -> Iterator[Harness]:
     if REDIS_URL:
         publisher = redis.Redis.from_url(REDIS_URL)
 
@@ -84,7 +85,7 @@ def harness(store: MemoryStore) -> Iterator[Harness]:
         finally:
             await client.aclose()
 
-    app = create_app(resources, ["BTC-USDT", "ETH-USDT"])
+    app = create_app(resources, ["BTC-USDT", "ETH-USDT"], **app_options)
     with TestClient(app) as client:
         yield Harness(client, store, publisher)
     publisher.close()
