@@ -7,6 +7,7 @@
     mdp repair [--once]              find missing minutes and fetch them
     mdp backfill SYMBOL FROM TO      load exchange history for a range
     mdp dlq list|replay              inspect or replay dead-lettered messages
+    mdp status                       watermark, lag, gaps and dead letters per symbol
 
 Every process reads the same ``MDP_*`` settings (see ``mdp.config``), so the
 docker-compose file runs one image with a different command per service.
@@ -19,6 +20,7 @@ import asyncio
 import contextlib
 import logging
 import sys
+import time
 from collections.abc import AsyncIterator, Coroutine, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
@@ -29,7 +31,7 @@ import redis.asyncio as aioredis
 import uvicorn
 from prometheus_client import start_http_server
 
-from mdp import dlq
+from mdp import dlq, status
 from mdp.aggregation import AggregationService
 from mdp.api import Backend, create_app, parse_time
 from mdp.backfill import Backfiller, BinanceKlines, KlineSource, KrakenKlines, repair_forever
@@ -100,6 +102,21 @@ async def aggregate(settings: Settings) -> None:
             await service.run()
         finally:
             await store.close()
+
+
+async def show_status(settings: Settings) -> None:
+    store = await TimescaleStore.connect(settings.database_url)
+    try:
+        async with aioredis.Redis.from_url(settings.redis_url) as redis:
+            report = await status.collect(
+                redis,
+                store,
+                settings.symbols,
+                lookback_ms=settings.repair_lookback_minutes * 60_000,
+            )
+    finally:
+        await store.close()
+    print(status.render(report, now_ms=time.time_ns() // 1_000_000))
 
 
 def uvicorn_log_level(settings: Settings) -> str:
@@ -205,6 +222,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     replay_cmd.add_argument(
         "--reason", choices=[r.value for r in RejectReason if r is not RejectReason.LATE]
     )
+    commands.add_parser("status", help="watermark, lag, gaps and dead letters per symbol")
     return parser.parse_args(argv)
 
 
@@ -222,6 +240,8 @@ def command(  # noqa: PLR0911 - one return per subcommand
             return api(settings)
         case "repair":
             return repair(settings, once=args.once)
+        case "status":
+            return show_status(settings)
         case "dlq":
             return dead_letters(settings, args)
         case _:

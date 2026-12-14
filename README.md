@@ -326,6 +326,9 @@ are skipped, so the adapter can read the engine's whole event stream.
 
 ## Operating it
 
+- **Status** at a glance: `mdp status` prints, per configured symbol, the last
+  checkpointed watermark, stream lag and pending entries, missing minutes within
+  `MDP_REPAIR_LOOKBACK_MINUTES`, and dead-letter counts by reason.
 - **Dead letters** are in the `mdp:dlq` stream, each with a `reason`
   (`malformed`, `unknown_symbol`, `future`, `late`), `stage`, `source`,
   `detail` and the original `payload`:
