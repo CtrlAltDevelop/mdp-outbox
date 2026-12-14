@@ -15,6 +15,7 @@ import logging
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Annotated, Any, Protocol
 
 import redis.asyncio as aioredis
@@ -37,7 +38,7 @@ from pydantic import BaseModel
 
 from mdp import __version__
 from mdp.hub import CHANNEL_PATTERN, CandleHub, Client, ClientTooSlowError
-from mdp.schema import Candle
+from mdp.schema import Candle, DecimalStr
 from mdp.storage import CandleReader
 from mdp.timeframes import Timeframe, from_ms, to_ms
 
@@ -89,6 +90,13 @@ def _matches(expected: str, given: object) -> bool:
     return hmac.compare_digest(given.encode(errors="surrogatepass"), expected.encode())
 
 
+def _known_symbol(request: Request, symbol: str) -> str:
+    known: frozenset[str] = request.app.state.symbols
+    if symbol not in known:
+        raise HTTPException(404, f"unknown symbol {symbol!r}; serving {sorted(known)}")
+    return symbol
+
+
 def _require_key(
     request: Request, given: Annotated[str | None, Security(_api_key_header)] = None
 ) -> None:
@@ -96,6 +104,22 @@ def _require_key(
     if expected and not _matches(expected, given):
         raise HTTPException(401, "missing or wrong API key")
 
+
+class TickerResponse(BaseModel):
+    """A rolling 24 hours, at minute granularity."""
+
+    symbol: str
+    time: int  # open time of the newest 1m candle
+    last: DecimalStr
+    change: DecimalStr  # since the open of the first candle in the window
+    change_percent: DecimalStr
+    high: DecimalStr
+    low: DecimalStr
+    volume: DecimalStr
+    quote_volume: DecimalStr
+
+
+_DAY_MINUTES = Timeframe.D1.ms // Timeframe.M1.ms
 
 router = APIRouter()  # data: behind the API key, when one is set
 public = APIRouter()  # probes, and the WebSocket, which checks the key itself
@@ -151,14 +175,38 @@ async def candles(
     now and ``from`` to ``limit`` buckets before ``to``.
     """
     state = request.app.state
-    if symbol not in state.symbols:
-        raise HTTPException(404, f"unknown symbol {symbol!r}; serving {sorted(state.symbols)}")
+    _known_symbol(request, symbol)
     end_ms = parse_time(end) if end else to_ms(datetime.now(UTC))
     start_ms = parse_time(start) if start else end_ms - limit * tf.ms
     if start_ms >= end_ms:
         raise HTTPException(422, "`from` must be before `to`")
     rows = await state.store.get_candles(symbol, tf, start_ms, end_ms, limit)
     return CandlesResponse(symbol=symbol, tf=tf, candles=rows)
+
+
+@router.get("/v1/ticker")
+async def ticker(request: Request, symbol: str) -> TickerResponse:
+    """Last price, 24h change, high, low and volume."""
+    _known_symbol(request, symbol)
+    end_ms = Timeframe.M1.floor(to_ms(datetime.now(UTC))) + Timeframe.M1.ms
+    rows = await request.app.state.store.get_candles(
+        symbol, Timeframe.M1, end_ms - Timeframe.D1.ms, end_ms, _DAY_MINUTES
+    )
+    if not rows:
+        raise HTTPException(404, f"no trades for {symbol} in the last 24 hours")
+    first, last = rows[0], rows[-1]
+    change = last.close - first.open
+    return TickerResponse(
+        symbol=symbol,
+        time=last.time,
+        last=last.close,
+        change=change,
+        change_percent=Decimal(format(change / first.open * 100, ".4f")),
+        high=max(c.high for c in rows),
+        low=min(c.low for c in rows),
+        volume=sum((c.volume for c in rows), Decimal(0)),
+        quote_volume=sum((c.quote_volume for c in rows), Decimal(0)),
+    )
 
 
 @router.get("/v1/symbols")

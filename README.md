@@ -218,6 +218,18 @@ curl 'http://localhost:8000/v1/candles?symbol=BTC-USDT&tf=5m&from=2026-09-26T00:
 It returns 404 for a symbol this deployment does not serve, and 422 for a bad
 timeframe or range.
 
+### `GET /v1/ticker`
+
+`?symbol=BTC-USDT`: the rolling last 24 hours, computed from 1m candles.
+
+```json
+{"symbol": "BTC-USDT", "time": 1790446140000, "last": "84106.10", "change": "-120.40", "change_percent": "-0.1429", "high": "84512.00", "low": "83790.55", "volume": "1523.10400000", "quote_volume": "128104512.11"}
+```
+
+`change` is measured from the open of the first candle in the window (less than
+24 hours back if history is shorter); `time` is the newest candle's. 404 for an
+unknown symbol, or when nothing traded in the window.
+
 ### `GET /v1/symbols`
 
 The symbols this deployment serves and the available timeframes, so a client
