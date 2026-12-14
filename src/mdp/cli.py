@@ -6,6 +6,7 @@
     mdp api                          serve REST, WebSocket and /metrics
     mdp repair [--once]              find missing minutes and fetch them
     mdp backfill SYMBOL FROM TO      load exchange history for a range
+    mdp dlq list|replay              inspect or replay dead-lettered messages
 
 Every process reads the same ``MDP_*`` settings (see ``mdp.config``), so the
 docker-compose file runs one image with a different command per service.
@@ -28,12 +29,13 @@ import redis.asyncio as aioredis
 import uvicorn
 from prometheus_client import start_http_server
 
+from mdp import dlq
 from mdp.aggregation import AggregationService
 from mdp.api import Backend, create_app, parse_time
 from mdp.backfill import Backfiller, BinanceKlines, KlineSource, KrakenKlines, repair_forever
 from mdp.config import Settings
 from mdp.ingest import IngestService
-from mdp.normalizer import Normalizer
+from mdp.normalizer import Normalizer, RejectReason
 from mdp.sources import TradeSource
 from mdp.sources.binance import BinanceSource
 from mdp.sources.engine import EngineFormat, EngineSource
@@ -42,6 +44,12 @@ from mdp.sources.synthetic import SyntheticSource
 from mdp.storage.timescale import TimescaleStore, migrate
 
 log = logging.getLogger("mdp")
+
+
+def engine_format(settings: Settings) -> EngineFormat:
+    return EngineFormat(
+        price_scale=settings.engine_price_scale, qty_scale=settings.engine_qty_scale
+    )
 
 
 def build_source(settings: Settings) -> TradeSource:
@@ -56,9 +64,7 @@ def build_source(settings: Settings) -> TradeSource:
         case "kraken":
             return KrakenSource(symbols)
         case "engine":
-            fmt = EngineFormat(
-                price_scale=settings.engine_price_scale, qty_scale=settings.engine_qty_scale
-            )
+            fmt = engine_format(settings)
             url = urlsplit(settings.engine_url)
             if url.scheme in ("ws", "wss"):
                 return EngineSource.over_websocket(settings.engine_url, symbols, fmt=fmt)
@@ -151,6 +157,19 @@ async def backfill(settings: Settings, symbol: str, start: str, end: str) -> Non
         await store.close()
 
 
+async def dead_letters(settings: Settings, args: argparse.Namespace) -> None:
+    reason = RejectReason(args.reason) if args.reason else None
+    async with aioredis.Redis.from_url(settings.redis_url) as redis:
+        if args.action == "list":
+            for e in await dlq.entries(redis, limit=args.limit, reason=reason):
+                print(f"{e.id}  {e.at}  {e.stage}  {e.reason}  {e.source}  {e.detail}")
+                print(f"    {e.payload[:200]!r}")
+            return
+        fmt = engine_format(settings)
+        report = await dlq.replay(redis, settings.symbols, fmt, reason=reason)
+    print(f"{report.replayed} replayed, {report.kept} still refused, {report.late} late skipped")
+
+
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="mdp", description="Market Data Pipeline")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -164,10 +183,21 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     backfill_cmd.add_argument("symbol", help="canonical symbol, e.g. BTC-USDT")
     backfill_cmd.add_argument("start", help="epoch ms or ISO 8601")
     backfill_cmd.add_argument("end", help="epoch ms or ISO 8601")
+    dlq_cmd = commands.add_parser("dlq", help="inspect or replay dead-lettered messages")
+    actions = dlq_cmd.add_subparsers(dest="action", required=True)
+    list_cmd = actions.add_parser("list", help="newest entries first")
+    list_cmd.add_argument("--reason", choices=[r.value for r in RejectReason])
+    list_cmd.add_argument("--limit", type=int, default=20)
+    replay_cmd = actions.add_parser("replay", help="resend what is accepted now; never `late`")
+    replay_cmd.add_argument(
+        "--reason", choices=[r.value for r in RejectReason if r is not RejectReason.LATE]
+    )
     return parser.parse_args(argv)
 
 
-def command(args: argparse.Namespace, settings: Settings) -> Coroutine[Any, Any, None]:
+def command(  # noqa: PLR0911 - one return per subcommand
+    args: argparse.Namespace, settings: Settings
+) -> Coroutine[Any, Any, None]:
     match args.command:
         case "migrate":
             return migrate(settings.database_url)
@@ -179,6 +209,8 @@ def command(args: argparse.Namespace, settings: Settings) -> Coroutine[Any, Any,
             return api(settings)
         case "repair":
             return repair(settings, once=args.once)
+        case "dlq":
+            return dead_letters(settings, args)
         case _:
             return backfill(settings, args.symbol.upper(), args.start, args.end)
 

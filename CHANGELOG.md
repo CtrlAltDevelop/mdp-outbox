@@ -7,6 +7,11 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+### Added
+
+- `mdp dlq list` and `mdp dlq replay` for the dead-letter stream. Replay skips
+  `late` entries and deletes an entry only after its trades were written back.
+
 ### Changed
 
 - Python 3.12 and later are supported again (0.2.1 had required 3.15).

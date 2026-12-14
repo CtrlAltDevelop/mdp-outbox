@@ -298,7 +298,12 @@ are skipped, so the adapter can read the engine's whole event stream.
 - **Dead letters** are in the `mdp:dlq` stream, each with a `reason`
   (`malformed`, `unknown_symbol`, `future`, `late`), `stage`, `source`,
   `detail` and the original `payload`:
-  `redis-cli XREVRANGE mdp:dlq + - COUNT 10`.
+  `mdp dlq list [--reason R] [--limit N]`.
+- **Replay** what is accepted now, after a parser fix or a newly configured
+  symbol: `mdp dlq replay [--reason R]`. An entry leaves the stream only after
+  its trades were written back; one that is still refused stays. `late` entries
+  are never replayed, and a replayed trade whose minute has since closed is
+  dead-lettered again as `late` (use `mdp backfill` to correct history).
 - **Backfill** a range from the exchange, overwriting what is there:
   `mdp backfill BTC-USDT 2026-09-01T00:00:00Z 2026-09-02T00:00:00Z`.
 - **Repair once**: `mdp repair --once` prints, for each symbol, what was
