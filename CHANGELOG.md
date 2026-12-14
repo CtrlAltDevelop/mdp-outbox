@@ -9,6 +9,8 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ### Added
 
+- Subscribing to a WebSocket channel now sends the current candle after the
+  `subscribed` reply (**WebSocket protocol change**).
 - Optional API key (`MDP_API_KEY`, off by default) for `/v1` REST and the
   WebSocket: `X-API-Key` header, or an `auth` first message on the WebSocket.
 - CORS allow-list for browser clients (`MDP_CORS_ORIGINS`, off by default).

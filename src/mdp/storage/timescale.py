@@ -58,6 +58,14 @@ ORDER BY bucket
 LIMIT %s
 """
 
+_SELECT_LATEST = """
+SELECT symbol, tf, bucket, open, high, low, close, volume, quote_volume, trades, closed
+FROM candles
+WHERE symbol = %s AND tf = %s AND bucket < coalesce(%s::timestamptz, 'infinity')
+ORDER BY bucket DESC
+LIMIT 1
+"""
+
 # Only minutes after the first candle in the window count: before it the
 # symbol may simply not have been listed or ingested yet.
 _MISSING_MINUTES = """
@@ -201,6 +209,15 @@ class TimescaleStore:
                 _SELECT_CANDLES, (symbol, tf.value, from_ms(start_ms), from_ms(end_ms), limit)
             )
             return [_candle(row) for row in await cur.fetchall()]
+
+    async def latest_candle(
+        self, symbol: str, tf: Timeframe, before_ms: int | None = None
+    ) -> Candle | None:
+        before = None if before_ms is None else from_ms(before_ms)
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(_SELECT_LATEST, (symbol, tf.value, before))
+            row = await cur.fetchone()
+            return None if row is None else _candle(row)
 
     async def missing_minutes(self, symbol: str, start_ms: int, end_ms: int) -> list[int]:
         async with self._pool.connection() as conn:

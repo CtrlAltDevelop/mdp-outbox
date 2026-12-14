@@ -2,8 +2,8 @@
 
 REST ``GET /v1/candles`` reads TimescaleDB; the WebSocket at ``/v1/ws`` relays
 the aggregator's snapshots through the ``CandleHub``. A client loads history
-first, then subscribes: whatever changed in between arrives as the next
-snapshot of the same candle, so there is no gap to stitch.
+first, then subscribes: it is sent the current candle, and whatever changes after
+that arrives as the next snapshot, so there is no gap to stitch.
 """
 
 from __future__ import annotations
@@ -111,7 +111,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with resources() as (store, redis):
-            hub = CandleHub(redis)
+            hub = CandleHub(redis, latest=store.latest_candle)
             await hub.start()
             app.state.store, app.state.redis, app.state.hub = store, redis, hub
             try:
@@ -211,6 +211,8 @@ async def ws(socket: WebSocket) -> None:
         while True:
             reply = await _handle(hub, client, symbols, await _receive_text(socket))
             await socket.send_text(json.dumps(reply))
+            if reply["op"] == "subscribed":
+                await hub.send_snapshot(client, reply["channel"])
     except WebSocketDisconnect:
         pass
     finally:

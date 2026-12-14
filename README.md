@@ -231,6 +231,11 @@ Channels are named `candles:{symbol}:{tf}`. A client may hold up to 50.
 {"op": "error", "channel": "candles:DOGE-USDT:1m", "error": "unknown channel"}
 ```
 
+On subscribing, after the `subscribed` reply, the server sends the current
+candle (same frame as a live update) if the channel has one: an open one, or the
+one for the present bucket. It never follows a newer live update; when one gets
+there first, the snapshot is skipped.
+
 The recommended client flow is to load history over REST, subscribe, then
 replace or append by `time`. A client that falls more than 256 frames behind
 is closed with code 1013, and should reconnect and reload.

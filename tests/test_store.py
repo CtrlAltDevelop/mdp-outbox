@@ -151,3 +151,13 @@ async def test_rollup_rebuilds_higher_timeframes_from_minutes(store: Store) -> N
     assert first.trades == 5
     assert first.closed
     assert (second.open, second.close) == (Decimal(105), Decimal(110))
+
+
+async def test_latest_candle_is_the_newest_optionally_before_a_time(store: Store) -> None:
+    assert await store.latest_candle("BTC-USDT", M1) is None
+    async with store.transaction() as tx:
+        await tx.upsert_candles([candle(m) for m in (1, 3, 2)])
+
+    assert await store.latest_candle("BTC-USDT", M1) == candle(3)
+    assert await store.latest_candle("BTC-USDT", M1, before_ms=to_ms(at(3))) == candle(2)
+    assert await store.latest_candle("BTC-USDT", M1, before_ms=to_ms(at(1))) is None

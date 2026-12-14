@@ -73,6 +73,19 @@ class MemoryStore:
         )
         return [c for c in rows if start_ms <= c.time < end_ms][:limit]
 
+    async def latest_candle(
+        self, symbol: str, tf: Timeframe, before_ms: int | None = None
+    ) -> Candle | None:
+        return max(
+            (
+                c
+                for (s, t, time), c in self.candles.items()
+                if s == symbol and t is tf and (before_ms is None or time < before_ms)
+            ),
+            key=lambda c: c.time,
+            default=None,
+        )
+
     async def missing_minutes(self, symbol: str, start_ms: int, end_ms: int) -> list[int]:
         step = BASE_TIMEFRAME.ms
         present = {
