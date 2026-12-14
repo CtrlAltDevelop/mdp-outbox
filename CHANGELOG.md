@@ -7,6 +7,12 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+**Breaking:** the candle payload gains `buy_volume` and `sell_volume`, the
+WebSocket now sends a snapshot on subscribe (and requires authentication when a
+key is set), and there are two new timeframes. New settings: `MDP_API_KEY`,
+`MDP_CORS_ORIGINS`, and `coinbase` for `MDP_SOURCE` and `MDP_REPAIR_SOURCE`.
+Upgrading: stop the aggregator, run `mdp migrate`, restart.
+
 ### Added
 
 - 15m and 4h timeframes, in REST, the WebSocket and `/v1/symbols`. `mdp
@@ -36,9 +42,6 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 - Every dependency is at its latest release, and the minimum versions in
   `pyproject.toml` are raised to match.
 - CI, releases and the Docker image use Python 3.15.3.
-
-No change to the candle payload, the WebSocket protocol, the REST parameters or
-any `MDP_*` setting.
 
 ## [0.2.3] - 2026-12-08
 
