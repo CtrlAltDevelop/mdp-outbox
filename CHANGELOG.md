@@ -9,6 +9,9 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ### Added
 
+- 15m and 4h timeframes, in REST, the WebSocket and `/v1/symbols`. `mdp
+  migrate` rolls existing 1m history up into them once (stop the aggregator
+  first); a candle open during the upgrade is completed from the stored minutes.
 - Candles carry `buy_volume` and `sell_volume` (**candle payload change**),
   `null` when the source cannot supply the taker's side. `mdp migrate` adds the
   `candles.buy_volume` column; old checkpoints load as unknown.

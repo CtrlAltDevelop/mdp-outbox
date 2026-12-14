@@ -12,7 +12,7 @@
 [![last commit](https://img.shields.io/github/last-commit/CtrlAltDevelop/mdp-outbox)](https://github.com/CtrlAltDevelop/mdp-outbox/commits/main)
 
 Ingest trades from exchanges and a matching engine, aggregate them into OHLCV
-candles (1m, 5m, 1h, 1d) live and historically, and serve them over REST and
+candles (1m, 5m, 15m, 1h, 4h, 1d) live and historically, and serve them over REST and
 WebSocket. Built on asyncio, Redis Streams, TimescaleDB and FastAPI.
 
 **[Landing page →](https://ctrlaltdevelop.github.io/mdp-outbox/)**
@@ -49,7 +49,7 @@ flowchart LR
     NO -->|refused| DLQ[("Redis stream<br/>mdp:dlq")]
     TS -->|XREADGROUP| AG
     subgraph aggregate[mdp aggregate]
-        AG[Aggregator<br/>watermark, 4 timeframes]
+        AG[Aggregator<br/>watermark, 6 timeframes]
     end
     AG -->|late| DLQ
     AG -->|"one transaction:<br/>trade log + candles + checkpoint"| DB[(TimescaleDB)]
@@ -175,6 +175,11 @@ In TimescaleDB, `candles` is a hypertable keyed on `(symbol, tf, bucket)`,
 kept for seven days, and `aggregator_state` is the per-symbol checkpoint. See
 [`src/mdp/storage/schema.sql`](src/mdp/storage/schema.sql).
 
+**Upgrading to 15m and 4h.** Stop `mdp aggregate`, run `mdp migrate` (which
+rolls your 1m history up into both, once), then start the new aggregator, which
+completes the still-open buckets from the stored minutes. Where history begins
+mid-bucket, that first candle holds only the minutes there are.
+
 ## API
 
 **API key (optional).** With `MDP_API_KEY` set (ASCII), every `/v1` request
@@ -197,7 +202,7 @@ API key for that.
 | Parameter | | |
 | --- | --- | --- |
 | `symbol` | required | a configured symbol, e.g. `BTC-USDT` |
-| `tf` | required | `1m`, `5m`, `1h` or `1d` |
+| `tf` | required | `1m`, `5m`, `15m`, `1h`, `4h` or `1d` |
 | `from` | optional | epoch ms or ISO 8601; defaults to `limit` buckets before `to` |
 | `to` | optional | epoch ms or ISO 8601, exclusive; defaults to now |
 | `limit` | optional | 1 to 5000, default 1000 |
@@ -219,7 +224,7 @@ The symbols this deployment serves and the available timeframes, so a client
 can discover what to ask for.
 
 ```json
-{"symbols": ["BTC-USDT"], "timeframes": ["1m", "5m", "1h", "1d"]}
+{"symbols": ["BTC-USDT"], "timeframes": ["1m", "5m", "15m", "1h", "4h", "1d"]}
 ```
 
 ### WebSocket `/v1/ws`
@@ -355,7 +360,7 @@ symbols in batches of 1,000; the median and range of four runs.
 
 | Stage | What it includes | trades/s |
 | --- | --- | --- |
-| core | the aggregator alone, all four timeframes | 62,000 (55,000 to 78,000) |
+| core | the aggregator alone, the four timeframes it then had | 62,000 (55,000 to 78,000) |
 | decode | plus JSON decoding and validation of each trade | 36,000 (23,000 to 43,000) |
 | service | the whole service: `XREADGROUP`, the trade log, candles and checkpoint in one transaction, publish, `XACK` | 6,300 (4,400 to 7,300) |
 

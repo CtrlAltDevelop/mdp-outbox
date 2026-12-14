@@ -49,6 +49,43 @@ CREATE TABLE IF NOT EXISTS aggregator_state (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- One-off data migrations that have already run.
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    name       text        PRIMARY KEY,
+    applied_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- 15m and 4h were added after 1m history existed: roll it up, once. Buckets the
+-- aggregator's watermark has not passed are left to the live path, which seeds
+-- them from the same 1m rows. A bucket where history begins is kept although
+-- partial, as it is in every other timeframe.
+DO $$
+BEGIN
+    INSERT INTO schema_migrations (name) VALUES ('rollup-15m-4h') ON CONFLICT DO NOTHING;
+    IF FOUND THEN
+        INSERT INTO candles
+            (symbol, tf, bucket, open, high, low, close, volume, quote_volume, buy_volume,
+             trades, closed)
+        SELECT c.symbol, w.tf, time_bucket(w.width, c.bucket),
+               first(c.open, c.bucket), max(c.high), min(c.low), last(c.close, c.bucket),
+               sum(c.volume), sum(c.quote_volume),
+               CASE WHEN count(c.buy_volume) = count(*) THEN sum(c.buy_volume) END,
+               sum(c.trades), true
+        FROM candles c
+        CROSS JOIN (VALUES ('15m', INTERVAL '15 minutes'), ('4h', INTERVAL '4 hours'))
+            AS w(tf, width)
+        LEFT JOIN aggregator_state s ON s.symbol = c.symbol
+        WHERE c.tf = '1m'
+        GROUP BY c.symbol, w.tf, w.width, time_bucket(w.width, c.bucket), s.state
+        HAVING time_bucket(w.width, min(c.bucket)) + w.width <= coalesce(
+            to_timestamp((s.state ->> 'watermark')::bigint / 1000.0),
+            now() - INTERVAL '2 minutes'
+        )
+        ON CONFLICT DO NOTHING;
+    END IF;
+END
+$$;
+
 -- Compression. Changing these settings once chunks are compressed is an
 -- error, so they are applied only the first time.
 DO $$

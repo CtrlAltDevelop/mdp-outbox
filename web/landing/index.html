@@ -38,7 +38,7 @@
         <h1>Trades in. Correct candles out.</h1>
         <p class="lead">
           mdp-outbox ingests exchange trades, aggregates them into event-time
-          OHLCV candles across four timeframes, and serves them live over REST
+          OHLCV candles across six timeframes, and serves them live over REST
           and WebSocket — with exactly-once semantics on top of at-least-once
           delivery.
         </p>
@@ -69,7 +69,7 @@
         <div class="pipe-arrow">→</div>
         <div class="pipe-step">
           <h3>Aggregator</h3>
-          <p>Watermark and allowed lateness turn shuffled, duplicated delivery into the same 1m/5m/1h/1d candles as strictly in-order trades.</p>
+          <p>Watermark and allowed lateness turn shuffled, duplicated delivery into the same 1m/5m/15m/1h/4h/1d candles as strictly in-order trades.</p>
         </div>
         <div class="pipe-arrow">→</div>
         <div class="pipe-step">

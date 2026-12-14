@@ -19,7 +19,9 @@ _ONE_MS = timedelta(milliseconds=1)
 class Timeframe(StrEnum):
     M1 = "1m"
     M5 = "5m"
+    M15 = "15m"
     H1 = "1h"
+    H4 = "4h"
     D1 = "1d"
 
     @property
@@ -38,13 +40,15 @@ class Timeframe(StrEnum):
 _TIMEFRAME_MS: dict[Timeframe, int] = {
     Timeframe.M1: 60_000,
     Timeframe.M5: 300_000,
+    Timeframe.M15: 900_000,
     Timeframe.H1: 3_600_000,
+    Timeframe.H4: 14_400_000,
     Timeframe.D1: 86_400_000,
 }
 
 # Finest first. The aggregator relies on this order: a trade is judged late
 # against its 1m bucket, which is always the first of its buckets to close.
-TIMEFRAMES: tuple[Timeframe, ...] = (Timeframe.M1, Timeframe.M5, Timeframe.H1, Timeframe.D1)
+TIMEFRAMES: tuple[Timeframe, ...] = tuple(Timeframe)
 BASE_TIMEFRAME = Timeframe.M1
 
 

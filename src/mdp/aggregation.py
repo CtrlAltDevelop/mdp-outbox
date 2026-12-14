@@ -45,7 +45,7 @@ from mdp.normalizer import Rejected, RejectReason
 from mdp.schema import Candle, Trade
 from mdp.storage import Store, StoreTransaction
 from mdp.streams import DLQ_STREAM, candle_channel, dead_letter, decode_trade, trades_stream
-from mdp.timeframes import from_ms
+from mdp.timeframes import BASE_TIMEFRAME, from_ms
 
 log = logging.getLogger(__name__)
 
@@ -102,7 +102,18 @@ class AggregationService:
             await self._claim_orphans(stream)
         for symbol, state in (await self._store.load_states(self._symbols)).items():
             self._aggregator.restore_state(symbol, state)
+            await self._seed_new_timeframes(symbol)
             log.info("resumed %s at watermark %s", symbol, from_ms(state["watermark"]))
+
+    async def _seed_new_timeframes(self, symbol: str) -> None:
+        # Without this, the candle open during an upgrade would hold only the
+        # trades after the restart.
+        for tf, start in self._aggregator.unbuilt(symbol):
+            minutes = await self._store.get_candles(
+                symbol, BASE_TIMEFRAME, start, start + tf.ms, tf.ms // BASE_TIMEFRAME.ms
+            )
+            if minutes:
+                self._aggregator.seed(symbol, tf, minutes)
 
     async def _claim_orphans(self, stream: str) -> None:
         # Messages delivered to a consumer that died (say, one renamed on
