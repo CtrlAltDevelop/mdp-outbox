@@ -5,7 +5,8 @@
 
 ## Context
 
-The pipeline serves 1m, 5m, 1h and 1d candles. They can be built three ways:
+The pipeline serves 1m, 5m, 15m, 1h, 4h and 1d candles (15m and 4h were
+added later; `mdp migrate` rolled existing history up into them once). They can be built three ways:
 
 1. from the raw trades, each timeframe on its own, in the stream;
 2. from the 1m candles, by folding them into larger buckets;
@@ -17,12 +18,12 @@ minute.
 
 ## Decision
 
-**Live**: the aggregator folds each accepted trade into all four timeframes
-directly. It is four updates to in-memory builders per trade, the same code
+**Live**: the aggregator folds each accepted trade into every timeframe
+directly. It is one update per timeframe to in-memory builders per trade, the same code
 for every timeframe, and every snapshot is exact the moment it is published.
 
 **History and repair**: when candles are written from somewhere other than the
-live path (exchange klines from a backfill or a gap repair), 5m, 1h and 1d are
+live path (exchange klines from a backfill or a gap repair), 5m and up are
 rebuilt from the 1m rows with a SQL rollup (`time_bucket`, `first`, `last`,
 `max`, `min`, `sum`) and upserted as closed. Only buckets the aggregator's
 watermark has passed are rolled up. An open hour or day belongs to the live
@@ -45,11 +46,11 @@ both the SQL and the in-memory store.
 - **Fold 1m candles into higher ones in the stream.** It works for closed
   minutes, but the open minute is always partial, so the current hour would
   have to combine closed minutes with the open one on every update, which is
-  more code than updating four builders.
+  more code than updating one builder per timeframe.
 
 ## Consequences
 
-- Per trade the aggregator does four builder updates instead of one. The
+- Per trade the aggregator does six builder updates instead of one. The
   throughput benchmark includes them.
 - The rollup is the single piece of SQL that has to match the Python builder.
   It is covered by the store contract tests, which run against both stores.

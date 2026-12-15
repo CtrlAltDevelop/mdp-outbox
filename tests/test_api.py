@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Any
 
 import fakeredis
 import pytest
@@ -63,7 +64,7 @@ class Harness:
         self.publisher.publish(candle_channel(candle.symbol, candle.tf), candle.model_dump_json())
 
 
-def harness(store: MemoryStore) -> Iterator[Harness]:
+def harness(store: MemoryStore, **app_options: Any) -> Iterator[Harness]:
     if REDIS_URL:
         publisher = redis.Redis.from_url(REDIS_URL)
 
@@ -84,7 +85,7 @@ def harness(store: MemoryStore) -> Iterator[Harness]:
         finally:
             await client.aclose()
 
-    app = create_app(resources, ["BTC-USDT", "ETH-USDT"])
+    app = create_app(resources, ["BTC-USDT", "ETH-USDT"], **app_options)
     with TestClient(app) as client:
         yield Harness(client, store, publisher)
     publisher.close()
@@ -122,6 +123,8 @@ def test_candles_in_a_range_oldest_first(api: Harness) -> None:
         "close": "100",
         "volume": "1.5",
         "quote_volume": "150.0",
+        "buy_volume": None,
+        "sell_volume": None,
         "trades": 3,
         "closed": True,
     }
@@ -157,7 +160,10 @@ def test_bad_queries_are_refused(api: Harness, params: dict[str, str], status: i
 def test_symbols_lists_what_this_deployment_serves(api: Harness) -> None:
     body = api.client.get("/v1/symbols").json()
 
-    assert body == {"symbols": ["BTC-USDT", "ETH-USDT"], "timeframes": ["1m", "5m", "1h", "1d"]}
+    assert body == {
+        "symbols": ["BTC-USDT", "ETH-USDT"],
+        "timeframes": ["1m", "5m", "15m", "1h", "4h", "1d"],
+    }
 
 
 def test_health_and_readiness(api: Harness) -> None:

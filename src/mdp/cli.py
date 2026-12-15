@@ -6,6 +6,8 @@
     mdp api                          serve REST, WebSocket and /metrics
     mdp repair [--once]              find missing minutes and fetch them
     mdp backfill SYMBOL FROM TO      load exchange history for a range
+    mdp dlq list|replay              inspect or replay dead-lettered messages
+    mdp status                       watermark, lag, gaps and dead letters per symbol
 
 Every process reads the same ``MDP_*`` settings (see ``mdp.config``), so the
 docker-compose file runs one image with a different command per service.
@@ -18,6 +20,7 @@ import asyncio
 import contextlib
 import logging
 import sys
+import time
 from collections.abc import AsyncIterator, Coroutine, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
@@ -28,20 +31,35 @@ import redis.asyncio as aioredis
 import uvicorn
 from prometheus_client import start_http_server
 
+from mdp import dlq, status
 from mdp.aggregation import AggregationService
 from mdp.api import Backend, create_app, parse_time
-from mdp.backfill import Backfiller, BinanceKlines, KlineSource, KrakenKlines, repair_forever
+from mdp.backfill import (
+    Backfiller,
+    BinanceKlines,
+    CoinbaseKlines,
+    KlineSource,
+    KrakenKlines,
+    repair_forever,
+)
 from mdp.config import Settings
 from mdp.ingest import IngestService
-from mdp.normalizer import Normalizer
+from mdp.normalizer import Normalizer, RejectReason
 from mdp.sources import TradeSource
 from mdp.sources.binance import BinanceSource
+from mdp.sources.coinbase import CoinbaseSource
 from mdp.sources.engine import EngineFormat, EngineSource
 from mdp.sources.kraken import KrakenSource
 from mdp.sources.synthetic import SyntheticSource
 from mdp.storage.timescale import TimescaleStore, migrate
 
 log = logging.getLogger("mdp")
+
+
+def engine_format(settings: Settings) -> EngineFormat:
+    return EngineFormat(
+        price_scale=settings.engine_price_scale, qty_scale=settings.engine_qty_scale
+    )
 
 
 def build_source(settings: Settings) -> TradeSource:
@@ -55,10 +73,10 @@ def build_source(settings: Settings) -> TradeSource:
             return BinanceSource(symbols)
         case "kraken":
             return KrakenSource(symbols)
+        case "coinbase":
+            return CoinbaseSource(symbols)
         case "engine":
-            fmt = EngineFormat(
-                price_scale=settings.engine_price_scale, qty_scale=settings.engine_qty_scale
-            )
+            fmt = engine_format(settings)
             url = urlsplit(settings.engine_url)
             if url.scheme in ("ws", "wss"):
                 return EngineSource.over_websocket(settings.engine_url, symbols, fmt=fmt)
@@ -96,6 +114,29 @@ async def aggregate(settings: Settings) -> None:
             await store.close()
 
 
+async def show_status(settings: Settings) -> None:
+    store = await TimescaleStore.connect(settings.database_url)
+    try:
+        async with aioredis.Redis.from_url(settings.redis_url) as redis:
+            report = await status.collect(
+                redis,
+                store,
+                settings.symbols,
+                lookback_ms=settings.repair_lookback_minutes * 60_000,
+            )
+    finally:
+        await store.close()
+    print(status.render(report, now_ms=time.time_ns() // 1_000_000))
+
+
+def uvicorn_log_level(settings: Settings) -> str:
+    """Below ``info`` uvicorn logs headers and frames, which carry the API key."""
+    level = settings.log_level.lower()
+    if settings.api_key.get_secret_value() and level in ("debug", "trace"):
+        return "info"
+    return level
+
+
 async def api(settings: Settings) -> None:
     @asynccontextmanager
     async def resources() -> AsyncIterator[tuple[Backend, aioredis.Redis]]:
@@ -107,15 +148,26 @@ async def api(settings: Settings) -> None:
             await redis.aclose()
             await store.close()
 
-    app = create_app(resources, settings.symbols)
+    app = create_app(
+        resources,
+        settings.symbols,
+        api_key=settings.api_key.get_secret_value(),
+        cors_origins=settings.cors_origins,
+    )
     config = uvicorn.Config(
-        app, host=settings.api_host, port=settings.api_port, log_level=settings.log_level.lower()
+        app, host=settings.api_host, port=settings.api_port, log_level=uvicorn_log_level(settings)
     )
     await uvicorn.Server(config).serve()
 
 
 def kline_source(settings: Settings, http: httpx.AsyncClient) -> KlineSource:
-    return BinanceKlines(http) if settings.repair_source == "binance" else KrakenKlines(http)
+    match settings.repair_source:
+        case "binance":
+            return BinanceKlines(http)
+        case "kraken":
+            return KrakenKlines(http)
+        case "coinbase":
+            return CoinbaseKlines(http)
 
 
 async def repair(settings: Settings, *, once: bool) -> None:
@@ -151,6 +203,19 @@ async def backfill(settings: Settings, symbol: str, start: str, end: str) -> Non
         await store.close()
 
 
+async def dead_letters(settings: Settings, args: argparse.Namespace) -> None:
+    reason = RejectReason(args.reason) if args.reason else None
+    async with aioredis.Redis.from_url(settings.redis_url) as redis:
+        if args.action == "list":
+            for e in await dlq.entries(redis, limit=args.limit, reason=reason):
+                print(f"{e.id}  {e.at}  {e.stage}  {e.reason}  {e.source}  {e.detail}")
+                print(f"    {e.payload[:200]!r}")
+            return
+        fmt = engine_format(settings)
+        report = await dlq.replay(redis, settings.symbols, fmt, reason=reason)
+    print(f"{report.replayed} replayed, {report.kept} still refused, {report.late} late skipped")
+
+
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="mdp", description="Market Data Pipeline")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -164,10 +229,22 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     backfill_cmd.add_argument("symbol", help="canonical symbol, e.g. BTC-USDT")
     backfill_cmd.add_argument("start", help="epoch ms or ISO 8601")
     backfill_cmd.add_argument("end", help="epoch ms or ISO 8601")
+    dlq_cmd = commands.add_parser("dlq", help="inspect or replay dead-lettered messages")
+    actions = dlq_cmd.add_subparsers(dest="action", required=True)
+    list_cmd = actions.add_parser("list", help="newest entries first")
+    list_cmd.add_argument("--reason", choices=[r.value for r in RejectReason])
+    list_cmd.add_argument("--limit", type=int, default=20)
+    replay_cmd = actions.add_parser("replay", help="resend what is accepted now; never `late`")
+    replay_cmd.add_argument(
+        "--reason", choices=[r.value for r in RejectReason if r is not RejectReason.LATE]
+    )
+    commands.add_parser("status", help="watermark, lag, gaps and dead letters per symbol")
     return parser.parse_args(argv)
 
 
-def command(args: argparse.Namespace, settings: Settings) -> Coroutine[Any, Any, None]:
+def command(  # noqa: PLR0911 - one return per subcommand
+    args: argparse.Namespace, settings: Settings
+) -> Coroutine[Any, Any, None]:
     match args.command:
         case "migrate":
             return migrate(settings.database_url)
@@ -179,6 +256,10 @@ def command(args: argparse.Namespace, settings: Settings) -> Coroutine[Any, Any,
             return api(settings)
         case "repair":
             return repair(settings, once=args.once)
+        case "status":
+            return show_status(settings)
+        case "dlq":
+            return dead_letters(settings, args)
         case _:
             return backfill(settings, args.symbol.upper(), args.start, args.end)
 
