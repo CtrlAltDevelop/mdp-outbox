@@ -21,7 +21,7 @@ click==8.5.1
 colorama==0.4.6 ; sys_platform == 'win32'
     # via pytest
 fakeredis==2.41.0
-fastapi==0.168.0
+fastapi==0.168.1
     # via mdp-outbox
 h11==0.16.0
     # via
