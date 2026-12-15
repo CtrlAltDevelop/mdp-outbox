@@ -1,7 +1,7 @@
 """Storage: one month of 1m candles for one symbol, before and after compression.
 
 Writes 30 days of seeded random-walk candles (43,200 rows) through the store,
-rolls them up into 5m, 1h and 1d, and compares the ``candles`` hypertable's
+rolls them up into every higher timeframe, and compares the ``candles`` hypertable's
 size before and after compressing every chunk. Uses its own database,
 ``<DATABASE_URL's database>_bench``, created and dropped around the run.
 

@@ -107,6 +107,8 @@ def test_candle_payload_uses_chart_friendly_field_names() -> None:
         "close": "1.75",
         "volume": "3",
         "quote_volume": "4.5",
+        "buy_volume": None,
+        "sell_volume": None,
         "trades": 2,
         "closed": True,
     }

@@ -10,14 +10,21 @@ full — is disconnected rather than buffered without limit or allowed to slow
 the others down. That costs it nothing it cannot recover: frames are whole
 candle snapshots, so on reconnecting it reloads history over REST and the next
 update brings it current.
+
+A new subscriber is also sent the current candle from the store. It is read
+while live frames keep flowing, so it is dropped if one arrived first (that one
+is a whole snapshot, and newer), and live frames older than it are dropped.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -25,7 +32,7 @@ import redis.asyncio as aioredis
 from redis.exceptions import RedisError
 
 from mdp.metrics import WS_CHANNELS, WS_CLIENTS, WS_FRAMES, WS_SLOW_DISCONNECTS
-from mdp.schema import SYMBOL_PATTERN
+from mdp.schema import SYMBOL_PATTERN, Candle
 from mdp.streams import CANDLE_CHANNEL_PREFIX
 from mdp.timeframes import Timeframe
 
@@ -37,6 +44,9 @@ CHANNEL_PATTERN = re.compile(
 )
 
 
+type LatestCandle = Callable[[str, Timeframe], Awaitable[Candle | None]]
+
+
 class ClientTooSlowError(Exception):
     """The client's queue overflowed; it has been cut off."""
 
@@ -46,6 +56,8 @@ class Client:
     queue: asyncio.Queue[str | None]
     channels: set[str] = field(default_factory=set)
     dropped: bool = False
+    awaiting: set[str] = field(default_factory=set)  # subscribed, no live frame yet
+    floors: dict[str, tuple[int, int]] = field(default_factory=dict)  # snapshot versions
 
     def offer(self, frame: str) -> None:
         if self.dropped:
@@ -67,7 +79,14 @@ class Client:
 
 
 class CandleHub:
-    def __init__(self, redis: aioredis.Redis, *, client_queue_size: int = 256) -> None:
+    def __init__(
+        self,
+        redis: aioredis.Redis,
+        *,
+        client_queue_size: int = 256,
+        latest: LatestCandle | None = None,
+    ) -> None:
+        self._latest = latest
         self._redis = redis
         self._pubsub = redis.pubsub()
         self._queue_size = client_queue_size
@@ -103,10 +122,33 @@ class CandleHub:
                 WS_CHANNELS.set(len(self._subscribers))
             subscribers.add(client)
             client.channels.add(channel)
+            client.awaiting.add(channel)
+
+    async def send_snapshot(self, client: Client, channel: str) -> None:
+        """Queue the current candle, unless a live update has already overtaken it."""
+        match = CHANNEL_PATTERN.match(channel)
+        if self._latest is None or match is None:
+            return
+        tf = Timeframe(match["tf"])
+        try:
+            candle = await self._latest(match["symbol"], tf)
+        except Exception:  # the live feed works without it
+            log.exception("reading the snapshot for %s failed", channel)
+            return
+        if channel not in client.awaiting:
+            return
+        client.awaiting.discard(channel)
+        # A closed candle from an earlier bucket is history, not the current candle.
+        if candle is None or (candle.closed and candle.time < tf.floor(time.time_ns() // 10**6)):
+            return
+        client.floors[channel] = (candle.time, candle.trades)
+        client.offer(f'{{"channel":"{channel}","data":{candle.model_dump_json()}}}')
 
     async def unsubscribe(self, client: Client, channel: str) -> None:
         async with self._lock:
             client.channels.discard(channel)
+            client.awaiting.discard(channel)
+            client.floors.pop(channel, None)
             subscribers = self._subscribers.get(channel)
             if subscribers is None:
                 return
@@ -151,10 +193,21 @@ class CandleHub:
             return
         # The payload is already JSON; splice it in rather than decode and
         # re-encode it once per update.
-        frame = f'{{"channel":"{channel}","data":{_text(message["data"])}}}'
+        data = _text(message["data"])
+        frame = f'{{"channel":"{channel}","data":{data}}}'
+        version: tuple[int, int] | None = None
         for client in list(subscribers):
+            client.awaiting.discard(channel)
+            floor = client.floors.get(channel)
+            if floor is not None:  # decoded only until the client is past its snapshot
+                if version is None:
+                    candle = json.loads(data)
+                    version = (candle["time"], candle["trades"])
+                if version < floor:
+                    continue
+                del client.floors[channel]
             client.offer(frame)
-        WS_FRAMES.inc(len(subscribers))
+            WS_FRAMES.inc()
 
 
 def _text(value: bytes | str) -> str:

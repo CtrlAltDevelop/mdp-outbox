@@ -12,7 +12,7 @@
 [![last commit](https://img.shields.io/github/last-commit/CtrlAltDevelop/mdp-outbox)](https://github.com/CtrlAltDevelop/mdp-outbox/commits/main)
 
 Ingest trades from exchanges and a matching engine, aggregate them into OHLCV
-candles (1m, 5m, 1h, 1d) live and historically, and serve them over REST and
+candles (1m, 5m, 15m, 1h, 4h, 1d) live and historically, and serve them over REST and
 WebSocket. Built on asyncio, Redis Streams, TimescaleDB and FastAPI.
 
 **[Landing page →](https://ctrlaltdevelop.github.io/mdp-outbox/)**
@@ -23,7 +23,7 @@ WebSocket. Built on asyncio, Redis Streams, TimescaleDB and FastAPI.
   log, snapshot upserts and a checkpoint, all committed in one transaction.
 - **Restart without loss**: consumer-group offsets, orphan claiming, and open
   candles rebuilt from the checkpoint in the database.
-- **Adapters** for Binance and Kraken public WebSockets (reconnect with backoff
+- **Adapters** for Binance, Kraken and Coinbase public WebSockets (reconnect with backoff
   and full jitter, heartbeat watchdog) and for any matching engine that
   publishes JSON over WebSocket or a Redis stream.
 - **Gap detection and repair** from the exchanges' REST klines.
@@ -38,6 +38,7 @@ flowchart LR
     subgraph sources[Sources]
         BN[Binance WS]
         KR[Kraken WS]
+        CB[Coinbase WS]
         EN[Matching engine<br/>WS or Redis stream]
         SY[Synthetic]
     end
@@ -49,7 +50,7 @@ flowchart LR
     NO -->|refused| DLQ[("Redis stream<br/>mdp:dlq")]
     TS -->|XREADGROUP| AG
     subgraph aggregate[mdp aggregate]
-        AG[Aggregator<br/>watermark, 4 timeframes]
+        AG[Aggregator<br/>watermark, 6 timeframes]
     end
     AG -->|late| DLQ
     AG -->|"one transaction:<br/>trade log + candles + checkpoint"| DB[(TimescaleDB)]
@@ -92,8 +93,8 @@ Host ports can be moved with `MDP_API_PORT`, `MDP_GRAFANA_PORT` and
 and set:
 
 ```bash
-MDP_SOURCE=binance            # or kraken
-MDP_SYMBOLS=BTC-USDT,ETH-USDT # Kraken: BTC-USD,ETH-USD
+MDP_SOURCE=binance            # or kraken, coinbase
+MDP_SYMBOLS=BTC-USDT,ETH-USDT # Kraken, Coinbase: BTC-USD,ETH-USD
 ```
 
 Then start gap repair alongside: `docker compose --profile repair up --build`.
@@ -152,6 +153,8 @@ Every adapter produces this, and it is what travels through the stream.
   "close": "84106.10",
   "volume": "3.46100000",
   "quote_volume": "291182.10406440",
+  "buy_volume": "2.10400000",
+  "sell_volume": "1.35700000",
   "trades": 443,
   "closed": false
 }
@@ -162,6 +165,10 @@ Every adapter produces this, and it is what travels through the stream.
 - `closed` becomes `true` once the watermark passes the bucket's end, and the
   candle does not change after that. Until then, each update replaces the
   previous one with the same `time`.
+- `buy_volume` and `sell_volume` split `volume` by the taker's side. Both are
+  `null` when it is unknown: Kraken and Coinbase history, candles stored before this split
+  existed, a candle that was open during that upgrade, and any higher timeframe
+  rolled up from such a minute.
 - A minute with no trades has no candle (see ADR 0005).
 
 In TimescaleDB, `candles` is a hypertable keyed on `(symbol, tf, bucket)`,
@@ -169,17 +176,45 @@ In TimescaleDB, `candles` is a hypertable keyed on `(symbol, tf, bucket)`,
 kept for seven days, and `aggregator_state` is the per-symbol checkpoint. See
 [`src/mdp/storage/schema.sql`](src/mdp/storage/schema.sql).
 
+**Upgrading to 15m and 4h.** Stop `mdp aggregate`, run `mdp migrate` (which
+rolls your 1m history up into both, once), then start the new aggregator, which
+completes the still-open buckets from the stored minutes. Where history begins
+mid-bucket, that first candle holds only the minutes there are.
+
 ## API
+
+**API key (optional).** With `MDP_API_KEY` set (ASCII), every `/v1` request
+needs it: REST in the `X-API-Key` header (401 otherwise); the WebSocket in the
+same header or, from a browser, which cannot set one, as the first message
+`{"op": "auth", "key": "..."}`, answered with `{"op": "authenticated"}`. A wrong
+key, or ten seconds of silence, closes the socket with code 1008. It is never
+accepted in the URL, so it stays out of access logs. `/healthz`, `/readyz`,
+`/metrics/` and `/docs` stay open. It is a shared secret, not TLS: without TLS
+in front, it travels in clear text.
+
+**CORS (optional).** `MDP_CORS_ORIGINS` is a comma-separated list of browser
+origins allowed to call the REST API; empty, the default, sends no CORS headers.
+It does not restrict WebSockets, which browsers do not subject to CORS: use the
+API key for that.
+
 
 ### `GET /v1/candles`
 
 | Parameter | | |
 | --- | --- | --- |
 | `symbol` | required | a configured symbol, e.g. `BTC-USDT` |
-| `tf` | required | `1m`, `5m`, `1h` or `1d` |
+| `tf` | required | `1m`, `5m`, `15m`, `1h`, `4h` or `1d` |
 | `from` | optional | epoch ms or ISO 8601; defaults to `limit` buckets before `to` |
 | `to` | optional | epoch ms or ISO 8601, exclusive; defaults to now |
 | `limit` | optional | 1 to 5000, default 1000 |
+| `fill` | optional | `flat` fills holes; off by default |
+
+With `fill=flat`, a bucket with no candle gets one at the previous close with
+zero volume and `trades: 0`, and the response lists those in `filled` (epoch
+ms). It is made at read time; storage keeps the gap (ADR 0005). It cannot tell a
+quiet market from a past outage, which is why it is opt-in and marked, but it
+never extends past the newest stored candle, so a feed that is down now is not
+hidden. `limit` counts filled candles too.
 
 ```bash
 curl 'http://localhost:8000/v1/candles?symbol=BTC-USDT&tf=5m&from=2026-09-26T00:00:00Z&limit=3'
@@ -192,13 +227,25 @@ curl 'http://localhost:8000/v1/candles?symbol=BTC-USDT&tf=5m&from=2026-09-26T00:
 It returns 404 for a symbol this deployment does not serve, and 422 for a bad
 timeframe or range.
 
+### `GET /v1/ticker`
+
+`?symbol=BTC-USDT`: the rolling last 24 hours, computed from 1m candles.
+
+```json
+{"symbol": "BTC-USDT", "time": 1790446140000, "last": "84106.10", "change": "-120.40", "change_percent": "-0.1429", "high": "84512.00", "low": "83790.55", "volume": "1523.10400000", "quote_volume": "128104512.11"}
+```
+
+`change` is measured from the open of the first candle in the window (less than
+24 hours back if history is shorter); `time` is the newest candle's. 404 for an
+unknown symbol, or when nothing traded in the window.
+
 ### `GET /v1/symbols`
 
 The symbols this deployment serves and the available timeframes, so a client
 can discover what to ask for.
 
 ```json
-{"symbols": ["BTC-USDT"], "timeframes": ["1m", "5m", "1h", "1d"]}
+{"symbols": ["BTC-USDT"], "timeframes": ["1m", "5m", "15m", "1h", "4h", "1d"]}
 ```
 
 ### WebSocket `/v1/ws`
@@ -215,6 +262,11 @@ Channels are named `candles:{symbol}:{tf}`. A client may hold up to 50.
 {"channel": "candles:BTC-USDT:1m", "data": { /* a candle, as above */ }}
 {"op": "error", "channel": "candles:DOGE-USDT:1m", "error": "unknown channel"}
 ```
+
+On subscribing, after the `subscribed` reply, the server sends the current
+candle (same frame as a live update) if the channel has one: an open one, or the
+one for the present bucket. It never follows a newer live update; when one gets
+there first, the snapshot is skipped.
 
 The recommended client flow is to load history over REST, subscribe, then
 replace or append by `time`. A client that falls more than 256 frames behind
@@ -277,6 +329,14 @@ final channel = WebSocketChannel.connect(Uri.parse('ws://localhost:8000/v1/ws'))
   ..sink.add(jsonEncode({'op': 'subscribe', 'channel': 'candles:BTC-USDT:1m'}));
 ```
 
+## Coinbase
+
+`MDP_SOURCE=coinbase` follows the public Coinbase Exchange feed
+(`matches` and `heartbeat` channels), and `MDP_REPAIR_SOURCE=coinbase` uses its
+public `GET /products/{product_id}/candles` for `repair` and `backfill`. Neither
+needs a key. Symbols are Coinbase product ids, e.g. `BTC-USD`. See the known
+limitations for what its history lacks.
+
 ## The matching engine adapter
 
 `MDP_SOURCE=engine` reads trade events from an engine over WebSocket
@@ -295,10 +355,18 @@ are skipped, so the adapter can read the engine's whole event stream.
 
 ## Operating it
 
+- **Status** at a glance: `mdp status` prints, per configured symbol, the last
+  checkpointed watermark, stream lag and pending entries, missing minutes within
+  `MDP_REPAIR_LOOKBACK_MINUTES`, and dead-letter counts by reason.
 - **Dead letters** are in the `mdp:dlq` stream, each with a `reason`
   (`malformed`, `unknown_symbol`, `future`, `late`), `stage`, `source`,
   `detail` and the original `payload`:
-  `redis-cli XREVRANGE mdp:dlq + - COUNT 10`.
+  `mdp dlq list [--reason R] [--limit N]`.
+- **Replay** what is accepted now, after a parser fix or a newly configured
+  symbol: `mdp dlq replay [--reason R]`. An entry leaves the stream only after
+  its trades were written back; one that is still refused stays. `late` entries
+  are never replayed, and a replayed trade whose minute has since closed is
+  dead-lettered again as `late` (use `mdp backfill` to correct history).
 - **Backfill** a range from the exchange, overwriting what is there:
   `mdp backfill BTC-USDT 2026-09-01T00:00:00Z 2026-09-02T00:00:00Z`.
 - **Repair once**: `mdp repair --once` prints, for each symbol, what was
@@ -324,7 +392,7 @@ symbols in batches of 1,000; the median and range of four runs.
 
 | Stage | What it includes | trades/s |
 | --- | --- | --- |
-| core | the aggregator alone, all four timeframes | 62,000 (55,000 to 78,000) |
+| core | the aggregator alone, the four timeframes it then had | 62,000 (55,000 to 78,000) |
 | decode | plus JSON decoding and validation of each trade | 36,000 (23,000 to 43,000) |
 | service | the whole service: `XREADGROUP`, the trade log, candles and checkpoint in one transaction, publish, `XACK` | 6,300 (4,400 to 7,300) |
 
@@ -371,7 +439,7 @@ What the suite pins down:
   an uninterrupted run. A restart in the middle of a minute closes that minute
   correctly.
 - Adapter contract tests replay frames recorded from the live Binance and
-  Kraken feeds and REST APIs. Nothing in the suite touches the network.
+  Kraken feeds and REST APIs, and from Coinbase's. Nothing in the suite touches the network.
 - The reconnect loop's backoff, resubscription and silence watchdog; the
   hub's shared subscriptions and slow-client cut-off; the REST and WebSocket
   APIs.
@@ -402,13 +470,18 @@ What the suite pins down:
 - **Redis bounds retention.** An aggregator down long enough for its stream to
   be trimmed loses those trades. Gap repair can refill the minutes only for
   exchanges with a klines API.
+- **Coinbase history is thinner.** Its candles carry no trade count (stored as
+  `trades: 0`) and no quote volume (approximated as `(high + low + close) / 3 *
+  volume`), and no taker side. Its WebSocket may drop messages; repair fills
+  only minutes with no candle at all, so use `mdp backfill` over a suspect range.
 - **Repair coverage.** Kraken's OHLC endpoint serves only its latest 720
   minutes. The synthetic and engine sources have no history to repair from.
 - **Pub/sub is fire-and-forget.** A WebSocket client can miss updates during a
   Redis blip, including a candle's closing snapshot. The next update corrects
   an open candle, and REST has the closed one.
-- **No authentication or TLS** on the API, and the compose file's credentials
-  are demo values. Put it behind a gateway before exposing it.
+- **No TLS** on the API, authentication is one optional shared key, and the
+  compose file's credentials are demo values. Put it behind a gateway before
+  exposing it.
 
 ## Project layout
 
@@ -417,7 +490,7 @@ src/mdp/
   schema.py         Trade and Candle, the two wire shapes
   timeframes.py     bucket arithmetic in epoch milliseconds
   normalizer.py     validation, dedup window, rejection reasons
-  sources/          Binance, Kraken, matching engine, synthetic; the reconnecting feed
+  sources/          Binance, Kraken, Coinbase, matching engine, synthetic; the reconnecting feed
   ingest.py         source to Redis stream
   aggregator.py     the stateful, I/O-free candle aggregator
   aggregation.py    the service around it: read, transact, publish, acknowledge

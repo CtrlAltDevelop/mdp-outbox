@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Protocol
@@ -82,7 +82,8 @@ class BinanceKlines:
 
 
 def parse_binance_klines(symbol: str, rows: list[list[Any]], end_ms: int) -> list[Candle]:
-    # [open time, open, high, low, close, volume, close time, quote volume, trades, ...]
+    # [open time, open, high, low, close, volume, close time, quote volume, trades,
+    #  taker buy base volume, ...]
     return [
         Candle(
             symbol=symbol,
@@ -94,6 +95,7 @@ def parse_binance_klines(symbol: str, rows: list[list[Any]], end_ms: int) -> lis
             close=Decimal(row[4]),
             volume=Decimal(row[5]),
             quote_volume=Decimal(row[7]),
+            buy_volume=Decimal(row[9]),
             trades=int(row[8]),
             closed=True,
         )
@@ -151,6 +153,83 @@ def parse_kraken_ohlc(
                     closed=True,
                 )
             )
+    return candles
+
+
+class CoinbaseKlines:
+    """``GET /products/{id}/candles``, the public Exchange API: 300 minutes per request."""
+
+    PAGE = 300
+    PAUSE_S = 0.15  # the public limit is 10 requests a second
+
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        base_url: str = "https://api.exchange.coinbase.com",
+        *,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._http = http
+        self._base = base_url
+        self._sleep = sleep
+        self._asked = False  # repair calls once per gap, so pace across calls too
+
+    @property
+    def name(self) -> str:
+        return "coinbase"
+
+    async def klines(self, symbol: str, start_ms: int, end_ms: int) -> list[Candle]:
+        out: list[Candle] = []
+        for cursor in range(start_ms, end_ms, self.PAGE * M1):
+            if self._asked:
+                await self._sleep(self.PAUSE_S)
+            self._asked = True
+            stop = min(end_ms, cursor + self.PAGE * M1)
+            response = await self._http.get(
+                f"{self._base}/products/{symbol}/candles",
+                # Both bounds are inclusive.
+                params={
+                    "granularity": 60,
+                    "start": from_ms(cursor).isoformat(),
+                    "end": from_ms(stop - M1).isoformat(),
+                },
+            )
+            response.raise_for_status()
+            rows = response.json(parse_float=Decimal)
+            out.extend(parse_coinbase_candles(symbol, rows, cursor, stop))
+        return out
+
+
+def parse_coinbase_candles(
+    symbol: str, rows: list[list[Any]], start_ms: int, end_ms: int
+) -> list[Candle]:
+    """``[time (s), low, high, open, close, volume]``, newest first on the wire.
+
+    Coinbase publishes neither a trade count (stored as 0) nor a quote volume,
+    which is approximated by the typical price, ``(high + low + close) / 3``,
+    times the volume. The taker's side is unknown.
+    """
+    candles: list[Candle] = []
+    for t, *values in sorted(rows):
+        time_ms = int(t) * 1000
+        if not start_ms <= time_ms < end_ms:  # the API may return more than asked
+            continue
+        low, high, open_, close, volume = (Decimal(str(v)) for v in values)
+        candles.append(
+            Candle(
+                symbol=symbol,
+                tf=BASE_TIMEFRAME,
+                time=time_ms,
+                open=open_,
+                high=high,
+                low=low,
+                close=close,
+                volume=volume,
+                quote_volume=((high + low + close) / 3 * volume).quantize(Decimal("1e-8")),
+                trades=0,
+                closed=True,
+            )
+        )
     return candles
 
 

@@ -14,7 +14,15 @@ from enum import StrEnum
 from functools import cached_property
 from typing import Annotated
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, PlainSerializer, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    computed_field,
+    field_validator,
+)
 
 from mdp.timeframes import Timeframe, to_ms
 
@@ -85,8 +93,15 @@ class Candle(BaseModel):
     close: DecimalStr
     volume: DecimalStr
     quote_volume: DecimalStr
+    # The part of ``volume`` whose taker bought; None when the source cannot say.
+    buy_volume: DecimalStr | None = None
     trades: int
     closed: bool
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def sell_volume(self) -> DecimalStr | None:
+        return None if self.buy_volume is None else self.volume - self.buy_volume
 
     @property
     def key(self) -> tuple[str, Timeframe, int]:

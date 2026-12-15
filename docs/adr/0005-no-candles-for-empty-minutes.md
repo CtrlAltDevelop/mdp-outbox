@@ -30,7 +30,9 @@ filled with the venue's own authoritative data.
 - Gaps are detectable with one query (`generate_series` against the 1m rows),
   and `mdp_gap_minutes` reports them per symbol.
 - A consumer that wants a continuous series fills it itself; the chart
-  mapping in the README shows where. The API does not invent data.
+  mapping in the README shows where, or asks for `fill=flat` on
+  `/v1/candles`. That is opt-in, computed at read time between two real
+  candles, and lists every candle it made up; nothing of it is stored.
 - For sources without a klines API (the synthetic source, a matching engine),
   quiet minutes stay as gaps. That is accurate: nothing traded.
 - A minute the exchange has no kline for either is reported again on every
