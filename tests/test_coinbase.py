@@ -125,6 +125,22 @@ async def test_the_history_client_pages_300_minutes_at_a_time() -> None:
     assert seen[0].params["granularity"] == "60"
 
 
+async def test_the_history_client_paces_separate_ranges_too() -> None:
+    """Repair asks once per gap: unpaced, many small gaps hit 429 and nothing is written."""
+    pauses: list[float] = []
+
+    async def pause(seconds: float) -> None:
+        pauses.append(seconds)
+
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=[]))
+    async with httpx.AsyncClient(transport=transport) as http:
+        history = CoinbaseKlines(http, sleep=pause)
+        for minute in (0, 2, 4):
+            await history.klines("BTC-USD", to_ms(at(minute)), to_ms(at(minute + 1)))
+
+    assert len(pauses) == 2
+
+
 async def test_the_history_client_raises_on_an_error_status() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, json={"message": "NotFound"})

@@ -172,6 +172,7 @@ class CoinbaseKlines:
         self._http = http
         self._base = base_url
         self._sleep = sleep
+        self._asked = False  # repair calls once per gap, so pace across calls too
 
     @property
     def name(self) -> str:
@@ -180,8 +181,9 @@ class CoinbaseKlines:
     async def klines(self, symbol: str, start_ms: int, end_ms: int) -> list[Candle]:
         out: list[Candle] = []
         for cursor in range(start_ms, end_ms, self.PAGE * M1):
-            if cursor > start_ms:
+            if self._asked:
                 await self._sleep(self.PAUSE_S)
+            self._asked = True
             stop = min(end_ms, cursor + self.PAGE * M1)
             response = await self._http.get(
                 f"{self._base}/products/{symbol}/candles",

@@ -41,6 +41,8 @@ Upgrading: stop the aggregator, run `mdp migrate`, restart.
 - After downtime, an aggregator with more than one batch of backlog no longer
   dead-letters the rest of it as `late`: the wall clock moves the watermark only
   once the stream is caught up.
+- Coinbase `repair` paces its requests across gaps as well as within one, so many
+  small gaps no longer trip the rate limit and discard the whole pass.
 
 ### Changed
 
