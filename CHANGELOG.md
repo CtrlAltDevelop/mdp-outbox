@@ -7,15 +7,49 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+**Breaking:** the candle payload gains `buy_volume` and `sell_volume`, the
+WebSocket now sends a snapshot on subscribe (and requires authentication when a
+key is set), and there are two new timeframes. New settings: `MDP_API_KEY`,
+`MDP_CORS_ORIGINS`, and `coinbase` for `MDP_SOURCE` and `MDP_REPAIR_SOURCE`.
+Upgrading: stop the aggregator, run `mdp migrate`, restart.
+
+### Added
+
+- 15m and 4h timeframes, in REST, the WebSocket and `/v1/symbols`. `mdp
+  migrate` rolls existing 1m history up into them once (stop the aggregator
+  first); a candle open during the upgrade is completed from the stored minutes.
+- Candles carry `buy_volume` and `sell_volume` (**candle payload change**),
+  `null` when the source cannot supply the taker's side. `mdp migrate` adds the
+  `candles.buy_volume` column; old checkpoints load as unknown.
+- Subscribing to a WebSocket channel now sends the current candle after the
+  `subscribed` reply (**WebSocket protocol change**).
+- Optional API key (`MDP_API_KEY`, off by default) for `/v1` REST and the
+  WebSocket: `X-API-Key` header, or an `auth` first message on the WebSocket.
+- CORS allow-list for browser clients (`MDP_CORS_ORIGINS`, off by default).
+- Coinbase: `MDP_SOURCE=coinbase` and `MDP_REPAIR_SOURCE=coinbase` (public
+  endpoints, no key). Its history has no trade count (`trades: 0`), an
+  approximated `quote_volume` and unknown buy/sell volume.
+- `fill=flat` on `/v1/candles` (opt-in): flat candles between real ones, listed
+  in a `filled` field. Without it the response and storage are as before.
+- `GET /v1/ticker`: last price and 24h change, high, low and volume.
+- `mdp status`: watermark, stream lag, gaps and dead-letter counts per symbol.
+- `mdp dlq list` and `mdp dlq replay` for the dead-letter stream. Replay skips
+  `late` entries and deletes an entry only after its trades were written back.
+
+### Fixed
+
+- After downtime, an aggregator with more than one batch of backlog no longer
+  dead-letters the rest of it as `late`: the wall clock moves the watermark only
+  once the stream is caught up.
+- Coinbase `repair` paces its requests across gaps as well as within one, so many
+  small gaps no longer trip the rate limit and discard the whole pass.
+
 ### Changed
 
 - Python 3.12 and later are supported again (0.2.1 had required 3.15).
 - Every dependency is at its latest release, and the minimum versions in
   `pyproject.toml` are raised to match.
 - CI, releases and the Docker image use Python 3.15.3.
-
-No change to the candle payload, the WebSocket protocol, the REST parameters or
-any `MDP_*` setting.
 
 ## [0.2.3] - 2026-12-08
 

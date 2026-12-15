@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from mdp.schema import Candle, Trade
+from mdp.schema import Candle, Side, Trade
 from mdp.timeframes import BASE_TIMEFRAME, TIMEFRAMES, Timeframe
 
 type OrderKey = tuple[int, int, str, str]
@@ -44,6 +44,7 @@ type BucketKey = tuple[int, int]
 
 
 _BASE_MS = BASE_TIMEFRAME.ms
+_NOTHING = Decimal(0)
 
 
 def _order_key(trade: Trade) -> OrderKey:
@@ -67,6 +68,7 @@ class CandleBuilder:
     close: Decimal
     volume: Decimal
     quote_volume: Decimal
+    buy_volume: Decimal | None  # None: restored from a checkpoint that did not record it
     trades: int
     first: OrderKey
     last: OrderKey
@@ -85,6 +87,7 @@ class CandleBuilder:
             close=trade.price,
             volume=trade.qty,
             quote_volume=notional,
+            buy_volume=trade.qty if trade.side is Side.BUY else _NOTHING,
             trades=1,
             first=key,
             last=key,
@@ -108,6 +111,8 @@ class CandleBuilder:
             self.last, self.close = key, price
         self.volume += trade.qty
         self.quote_volume += notional
+        if trade.side is Side.BUY and self.buy_volume is not None:
+            self.buy_volume += trade.qty
         self.trades += 1
 
     def to_state(self) -> dict[str, Any]:
@@ -117,6 +122,7 @@ class CandleBuilder:
             "ohlc": [str(self.open), str(self.high), str(self.low), str(self.close)],
             "volume": str(self.volume),
             "quote_volume": str(self.quote_volume),
+            "buy_volume": None if self.buy_volume is None else str(self.buy_volume),
             "trades": self.trades,
             "first": list(self.first),
             "last": list(self.last),
@@ -126,6 +132,7 @@ class CandleBuilder:
     def from_state(cls, symbol: str, data: dict[str, Any]) -> CandleBuilder:
         o, h, lo, c = (Decimal(v) for v in data["ohlc"])
         first, last = data["first"], data["last"]
+        buy = data.get("buy_volume")  # absent in checkpoints written before the split
         return cls(
             symbol=symbol,
             tf=Timeframe(data["tf"]),
@@ -136,6 +143,7 @@ class CandleBuilder:
             close=c,
             volume=Decimal(data["volume"]),
             quote_volume=Decimal(data["quote_volume"]),
+            buy_volume=None if buy is None else Decimal(buy),
             trades=data["trades"],
             first=(first[0], first[1], first[2], first[3]),
             last=(last[0], last[1], last[2], last[3]),
@@ -152,6 +160,7 @@ class CandleBuilder:
             close=self.close,
             volume=self.volume,
             quote_volume=self.quote_volume,
+            buy_volume=self.buy_volume,
             trades=self.trades,
             closed=closed,
         )
@@ -302,6 +311,49 @@ class Aggregator:
             max_event=data["max_event"],
             open={(b.tf.ms, b.start): b for b in builders if b.tf in self._timeframes},
         )
+
+    def unbuilt(self, symbol: str) -> list[tuple[Timeframe, int]]:
+        """Open buckets with no builder: a timeframe added since the checkpoint was written."""
+        state = self._symbols.get(symbol)
+        if state is None or state.watermark is None or state.max_event is None:
+            return []
+        return [
+            (tf, start)
+            for tf in self._timeframes
+            if tf is not BASE_TIMEFRAME
+            for start in range(tf.floor(state.watermark), state.max_event + 1, tf.ms)
+            if (tf.ms, start) not in state.open
+        ]
+
+    def seed(self, symbol: str, tf: Timeframe, minutes: Sequence[Candle]) -> None:
+        """Open a ``tf`` builder from the stored 1m candles of its bucket, oldest first."""
+        state = self._symbols[symbol]
+
+        def keys(minute: Candle) -> tuple[OrderKey, OrderKey]:
+            open_minute = state.open.get((_BASE_MS, minute.time))
+            if open_minute is not None:
+                return open_minute.first, open_minute.last
+            # A closed minute takes no more trades: any key inside it will do.
+            return (minute.time, 0, "", ""), (minute.time + _BASE_MS - 1, 0, "", "")
+
+        buys = [c.buy_volume for c in minutes if c.buy_volume is not None]
+        start = tf.floor(minutes[0].time)
+        state.open[(tf.ms, start)] = CandleBuilder(
+            symbol=symbol,
+            tf=tf,
+            start=start,
+            open=minutes[0].open,
+            high=max(c.high for c in minutes),
+            low=min(c.low for c in minutes),
+            close=minutes[-1].close,
+            volume=sum((c.volume for c in minutes), _NOTHING),
+            quote_volume=sum((c.quote_volume for c in minutes), _NOTHING),
+            buy_volume=sum(buys, _NOTHING) if len(buys) == len(minutes) else None,
+            trades=sum(c.trades for c in minutes),
+            first=keys(minutes[0])[0],
+            last=keys(minutes[-1])[1],
+        )
+        state.dirty.add((tf.ms, start))
 
     def process(self, trades: Iterable[Trade]) -> BatchResult:
         """``observe``, ``apply`` and ``flush`` in one step, when no store sits between."""

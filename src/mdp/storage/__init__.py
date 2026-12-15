@@ -34,6 +34,12 @@ class CandleReader(Protocol):
         """Candles with ``start_ms <= time < end_ms``, oldest first."""
         ...
 
+    async def latest_candle(
+        self, symbol: str, tf: Timeframe, before_ms: int | None = None
+    ) -> Candle | None:
+        """The newest candle, or the newest with ``time < before_ms``."""
+        ...
+
 
 class Store(CandleReader, Protocol):
     def transaction(self) -> AbstractAsyncContextManager[StoreTransaction]: ...

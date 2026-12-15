@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-type SourceName = Literal["synthetic", "binance", "kraken", "engine"]
+type SourceName = Literal["synthetic", "binance", "kraken", "coinbase", "engine"]
 
 
 class Settings(BaseSettings):
@@ -38,14 +38,29 @@ class Settings(BaseSettings):
     batch_size: int = Field(default=1_000, gt=0)
 
     # Repair
-    repair_source: Literal["binance", "kraken"] = "binance"
+    repair_source: Literal["binance", "kraken", "coinbase"] = "binance"
     repair_interval_s: float = Field(default=60.0, gt=0)
     repair_lookback_minutes: int = Field(default=24 * 60, gt=0)
 
     # Serving
     api_host: str = "0.0.0.0"  # a container listens on every interface
     api_port: int = 8000
+    api_key: SecretStr = Field(
+        default=SecretStr(""), description="require this key on /v1; empty turns it off"
+    )
     metrics_port: int = 9100
+
+    cors_origins: Annotated[list[str], NoDecode] = Field(
+        default_factory=list, description="browser origins allowed to call REST; empty is off"
+    )
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _split_origins(cls, value: object) -> object:
+        if isinstance(value, str):
+            # An Origin header never ends in "/", so a pasted URL must not either.
+            return [part.strip().rstrip("/") for part in value.split(",") if part.strip()]
+        return value
 
     @field_validator("symbols", mode="before")
     @classmethod

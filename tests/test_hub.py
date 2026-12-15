@@ -98,7 +98,9 @@ class BrokenSocket:
 
     def __init__(self, hub: CandleHub) -> None:
         self.hub = hub
-        self.app = SimpleNamespace(state=SimpleNamespace(hub=hub, symbols=frozenset({"BTC-USDT"})))
+        self.app = SimpleNamespace(
+            state=SimpleNamespace(hub=hub, symbols=frozenset({"BTC-USDT"}), api_key="")
+        )
         self.requests = [json.dumps({"op": "subscribe", "channel": CHANNEL})]
 
     async def accept(self) -> None:
