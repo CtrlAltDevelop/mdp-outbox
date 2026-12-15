@@ -7,6 +7,8 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
 **Breaking:** the candle payload gains `buy_volume` and `sell_volume`, the
 WebSocket now sends a snapshot on subscribe (and requires authentication when a
 key is set), and there are two new timeframes. New settings: `MDP_API_KEY`,
@@ -150,7 +152,8 @@ any `MDP_*` setting.
   whole pipeline on the synthetic source.
 - Benchmarks for aggregator throughput, end-to-end latency and storage.
 
-[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.0...v0.2.1
