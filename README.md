@@ -15,7 +15,7 @@ Ingest trades from exchanges and a matching engine, aggregate them into OHLCV
 candles (1m, 5m, 15m, 1h, 4h, 1d) live and historically, and serve them over REST and
 WebSocket. Built on asyncio, Redis Streams, TimescaleDB and FastAPI.
 
-**[Landing page →](https://ctrlaltdevelop.github.io/mdp-outbox/)**
+**[Landing page →](https://ctrlaltdev.me/mdp-outbox/)**
 
 - **Event-time candles** with a watermark and allowed lateness. Trades that
   arrive shuffled or duplicated give the same candles as in-order ones.
