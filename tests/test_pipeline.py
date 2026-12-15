@@ -232,3 +232,27 @@ async def test_the_lag_probe_exports_stream_and_watermark_gauges(redis: aioredis
     assert REGISTRY.get_sample_value("mdp_stream_pending_entries", {"symbol": "BTC-USDT"}) == 0
     delay = REGISTRY.get_sample_value("mdp_watermark_delay_seconds", {"symbol": "BTC-USDT"})
     assert delay == 60 - 2 + 5  # the clock at 10:01, the watermark at 10:00:02 minus 5s
+
+
+@pytest.mark.parametrize("delivered_before_the_crash", [0, 5])
+async def test_a_backlog_is_not_dead_lettered_as_late(
+    redis: aioredis.Redis, delivered_before_the_crash: int
+) -> None:
+    """After downtime the backlog spans several reads: the wall clock must wait for it."""
+    store = MemoryStore()
+    await ingest(redis, [trade(at(0, 2 * i), trade_id=i) for i in range(30)])
+    stream = trades_stream("BTC-USDT")
+    if delivered_before_the_crash:  # read by the old process, never acknowledged
+        await redis.xgroup_create(stream, "aggregator", id="0")
+        await redis.xreadgroup("aggregator", "old", {stream: ">"}, count=delivered_before_the_crash)
+    svc = AggregationService(
+        redis, store, ["BTC-USDT"], batch_size=10, clock_ms=lambda: to_ms(at(60))
+    )
+
+    await svc.start()
+    for _ in range(6):
+        await svc.poll()
+
+    assert await dead_letters(redis) == []
+    one_minute = store.candles[("BTC-USDT", Timeframe.M1, to_ms(at(0)))]
+    assert (one_minute.trades, one_minute.closed) == (30, True)  # and it still closes

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import Counter
 from collections.abc import Callable, Sequence
 from typing import Any, cast
 
@@ -87,6 +88,7 @@ class AggregationService:
         self._clock_ms = clock_ms
         self._aggregator = Aggregator(allowed_lateness_ms=allowed_lateness_ms)
         self._pending_drained = False
+        self._caught_up = True  # `poll` knows better
 
     async def start(self) -> None:
         """Create the groups, restore the checkpoint, and take over orphaned messages."""
@@ -156,14 +158,20 @@ class AggregationService:
 
         Pending messages (delivered before a crash, never acknowledged) are
         worked through first, then new ones. An empty read still runs a batch:
-        it is the wall-clock tick that closes candles in a quiet market.
+        it is the wall-clock tick that closes candles in a quiet market. The
+        clock stays out of it while there is a backlog, which it would judge late.
         """
+        self._caught_up = False
         if not self._pending_drained:
             entries = await self._read("0", block_ms=None)
             if not entries:
                 self._pending_drained = True
         if self._pending_drained:
             entries = await self._read(">", block_ms)
+            # shortcut: one saturated stream holds back the idle close for every
+            # symbol; track it per symbol if that delay ever shows.
+            per_stream = Counter(stream for stream, _, _ in entries)
+            self._caught_up = max(per_stream.values(), default=0) < self._batch_size
         await self.process(entries)
         return len(entries)
 
@@ -241,7 +249,7 @@ class AggregationService:
             TRADE_LAG_SECONDS.observe((published - trade.ts_ms) / 1000)
 
     def _close(self) -> list[Candle]:
-        if self._idle_grace_ms is not None:
+        if self._caught_up and self._idle_grace_ms is not None:
             self._aggregator.advance(self._clock_ms(), self._idle_grace_ms)
         return self._aggregator.flush()
 

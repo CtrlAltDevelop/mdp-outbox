@@ -36,6 +36,12 @@ Upgrading: stop the aggregator, run `mdp migrate`, restart.
 - `mdp dlq list` and `mdp dlq replay` for the dead-letter stream. Replay skips
   `late` entries and deletes an entry only after its trades were written back.
 
+### Fixed
+
+- After downtime, an aggregator with more than one batch of backlog no longer
+  dead-letters the rest of it as `late`: the wall clock moves the watermark only
+  once the stream is caught up.
+
 ### Changed
 
 - Python 3.12 and later are supported again (0.2.1 had required 3.15).
