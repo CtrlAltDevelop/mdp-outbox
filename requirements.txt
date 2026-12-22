@@ -21,7 +21,7 @@ click==8.5.1
 colorama==0.4.6 ; sys_platform == 'win32'
     # via pytest
 fakeredis==2.41.0
-fastapi==0.168.1
+fastapi==0.168.3
     # via mdp-outbox
 h11==0.16.0
     # via
@@ -48,12 +48,12 @@ iniconfig==2.3.1
     # via pytest
 librt==0.17.0 ; platform_python_implementation != 'PyPy'
     # via mypy
-mypy==2.4.1
+mypy==2.5.0
 mypy-extensions==1.2.0
     # via
     #   librt
     #   mypy
-opentelemetry-api==1.46.1
+opentelemetry-api==1.46.2
     # via fastapi
 packaging==26.4
     # via pytest
@@ -61,7 +61,7 @@ pathspec==1.1.1
     # via mypy
 pluggy==1.7.0
     # via pytest
-prometheus-client==0.26.0
+prometheus-client==0.27.0
     # via mdp-outbox
 psycopg==3.3.10
     # via mdp-outbox
@@ -85,14 +85,14 @@ pytest==9.2.0
 pytest-asyncio==1.5.0
 python-dotenv==1.2.4
     # via pydantic-settings
-redis==8.2.0
+redis==8.2.1
     # via
     #   fakeredis
     #   mdp-outbox
-ruff==0.17.7
+ruff==0.17.8
 sortedcontainers==2.4.0
     # via fakeredis
-starlette==1.10.0
+starlette==1.11.1
     # via fastapi
 truststore==0.10.5 ; sys_platform != 'emscripten'
     # via
@@ -120,7 +120,7 @@ typing-inspection==0.4.5
     #   pydantic-settings
 tzdata==2026.6 ; sys_platform == 'win32'
     # via psycopg
-uvicorn==0.57.0
+uvicorn==0.58.0
     # via mdp-outbox
 websockets==17.4
     # via mdp-outbox
