@@ -91,7 +91,9 @@ class WebSocketFeed:
                     while True:
                         raw = await asyncio.wait_for(ws.recv(), timeout=self._stale_after)
                         attempt = 0  # a frame arrived: the connection is healthy again
-                        yield raw.decode() if isinstance(raw, bytes) else raw
+                        if isinstance(raw, bytes):  # bad bytes must not end the feed
+                            raw = raw.decode(errors="backslashreplace")
+                        yield raw
             except TimeoutError:
                 log.warning("%s silent for %.0fs, reconnecting", self.url, self._stale_after)
             except (OSError, InvalidHandshake, WebSocketException) as exc:

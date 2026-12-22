@@ -98,7 +98,9 @@ def parse_message(
                 continue
             symbol = symbols.get(str(item[fmt.symbol]))
             if symbol is None:
-                events.append(Rejected(source, RejectReason.UNKNOWN_SYMBOL, raw, item[fmt.symbol]))
+                events.append(
+                    Rejected(source, RejectReason.UNKNOWN_SYMBOL, raw, str(item[fmt.symbol]))
+                )
                 continue
             events.append(
                 parse_trade(
@@ -145,7 +147,9 @@ async def redis_stream_messages(
         for message_id, fields in entries:
             payload = (fields or {}).get(field.encode())
             if payload is not None:
-                yield payload.decode()
+                # Bad bytes become "\\x.." escapes, which no JSON parser accepts: the
+                # entry is dead-lettered as malformed instead of killing the process.
+                yield payload.decode(errors="backslashreplace")
             await redis.xack(stream, group, message_id)
 
 
