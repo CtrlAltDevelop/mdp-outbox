@@ -43,9 +43,16 @@ from mdp.metrics import (
     WATERMARK_DELAY,
 )
 from mdp.normalizer import Rejected, RejectReason
-from mdp.schema import Candle, Trade
+from mdp.schema import Candle, Trade, roll_up
 from mdp.storage import Store, StoreTransaction
-from mdp.streams import DLQ_STREAM, candle_channel, dead_letter, decode_trade, trades_stream
+from mdp.streams import (
+    DLQ_STREAM,
+    candle_channel,
+    dead_letter,
+    decode_trade,
+    trade_channel,
+    trades_stream,
+)
 from mdp.timeframes import BASE_TIMEFRAME, from_ms
 
 log = logging.getLogger(__name__)
@@ -213,21 +220,24 @@ class AggregationService:
         on_time, late = self._aggregator.observe(trades)
         touched = {t.symbol for t in trades}
         fresh: list[Trade] = []
-        if on_time:
+        # With nothing to log, only open a transaction if the clock closed something.
+        candles = [] if on_time else self._close()
+        if on_time or touched or candles:
             async with self._store.transaction() as tx:
-                fresh = await tx.insert_trades(on_time)
-                self._aggregator.apply(fresh)
-                candles = self._close()
-                await self._checkpoint(tx, candles, touched)
-        else:
-            # Nothing to log: only open a transaction if the clock closed something.
-            candles = self._close()
-            if candles or touched:
-                async with self._store.transaction() as tx:
-                    await self._checkpoint(tx, candles, touched)
+                if on_time:
+                    fresh = await tx.insert_trades(on_time)
+                    self._aggregator.apply(fresh)
+                    candles = self._close()
+                if late:
+                    # A batch redelivered after its commit is behind the restored
+                    # watermark, but its trades are counted already: not late.
+                    counted = await tx.logged(late)
+                    DUPLICATES.labels("aggregate").inc(sum(t.key in counted for t in late))
+                    late = [t for t in late if t.key not in counted]
+                candles = await self._checkpoint(tx, candles, touched)
 
         rejected.extend(self._late(trade) for trade in late)
-        await self._finish(entries, candles, rejected)
+        await self._finish(entries, candles, rejected, fresh)
         self._record(on_time, fresh, candles, rejected)
         return candles
 
@@ -255,12 +265,40 @@ class AggregationService:
 
     async def _checkpoint(
         self, tx: StoreTransaction, candles: Sequence[Candle], touched: set[str]
-    ) -> None:
+    ) -> list[Candle]:
+        """Write the candles and checkpoints; return the candles as written."""
+        higher = [c for c in candles if c.closed and c.tf is not BASE_TIMEFRAME]
+        if higher:
+            await tx.lock_symbols(list({c.symbol for c in higher}))
         await tx.upsert_candles(candles)
-        for symbol in touched | {c.symbol for c in candles}:
-            state = self._aggregator.export_state(symbol)
-            if state is not None:
-                await tx.save_state(symbol, state)
+        candles = await self._include_repairs(tx, candles)
+        states = {
+            symbol: state
+            for symbol in touched | {c.symbol for c in candles}
+            if (state := self._aggregator.export_state(symbol)) is not None
+        }
+        await tx.save_states(states)
+        return list(candles)
+
+    async def _include_repairs(
+        self, tx: StoreTransaction, candles: Sequence[Candle]
+    ) -> list[Candle]:
+        """Rebuild each closing higher candle from its 1m rows, and write what changed.
+
+        A builder holds only what came down the stream; repair and backfill
+        write minutes it never saw (ADR 0004).
+        """
+        out = list(candles)
+        changed: list[Candle] = []
+        for i, candle in enumerate(out):
+            if not candle.closed or candle.tf is BASE_TIMEFRAME:
+                continue
+            minutes = await tx.minutes(candle.symbol, candle.time, candle.time + candle.tf.ms)
+            if minutes and (rebuilt := roll_up(candle.tf, minutes)) != candle:
+                out[i] = rebuilt
+                changed.append(rebuilt)
+        await tx.upsert_candles(changed)
+        return out
 
     def _late(self, trade: Trade) -> Rejected:
         watermark = self._aggregator.watermark(trade.symbol)
@@ -268,7 +306,11 @@ class AggregationService:
         return Rejected(trade.source, RejectReason.LATE, trade.model_dump_json(), detail)
 
     async def _finish(
-        self, entries: Sequence[Entry], candles: Sequence[Candle], rejected: Sequence[Rejected]
+        self,
+        entries: Sequence[Entry],
+        candles: Sequence[Candle],
+        rejected: Sequence[Rejected],
+        fresh: Sequence[Trade],
     ) -> None:
         """Dead-letter, publish and acknowledge in one round trip, after the commit."""
         if not entries and not candles:
@@ -283,6 +325,12 @@ class AggregationService:
             )
         for candle in candles:
             pipe.publish(candle_channel(candle.symbol, candle.tf), candle.model_dump_json())
+        # One frame per symbol and batch, so a burst cannot overflow a client's queue.
+        trades: dict[str, list[str]] = {}
+        for trade in fresh:
+            trades.setdefault(trade.symbol, []).append(trade.model_dump_json())
+        for symbol, items in trades.items():
+            pipe.publish(trade_channel(symbol), f"[{','.join(items)}]")
         by_stream: dict[bytes, list[bytes]] = {}
         for stream, message_id, _ in entries:
             by_stream.setdefault(stream, []).append(message_id)

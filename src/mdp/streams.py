@@ -7,6 +7,8 @@
 * ``candles:{symbol}:{tf}`` — a pub/sub channel of candle snapshots. Pub/sub
   rather than a stream because every message is a whole snapshot: a client that
   misses one is corrected by the next, and history lives in the database.
+* ``trades:{symbol}`` — a pub/sub channel of newly counted trades, a JSON array
+  per batch. At most once: history is in the trade log.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from mdp.timeframes import Timeframe
 
 DLQ_STREAM = "mdp:dlq"
 CANDLE_CHANNEL_PREFIX = "candles:"
+TRADE_CHANNEL_PREFIX = "trades:"
 
 type Fields = dict[str, str]
 
@@ -31,6 +34,10 @@ def trades_stream(symbol: str) -> str:
 
 def candle_channel(symbol: str, tf: Timeframe | str) -> str:
     return f"{CANDLE_CHANNEL_PREFIX}{symbol}:{tf}"
+
+
+def trade_channel(symbol: str) -> str:
+    return f"{TRADE_CHANNEL_PREFIX}{symbol}"
 
 
 def encode_trade(trade: Trade) -> Fields:

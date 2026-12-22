@@ -3,7 +3,10 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
+    assignees:
+      - CtrlAltDevelop
     directory: "/"
+    target-branch: develop
     schedule:
       interval: weekly
     groups:
@@ -13,7 +16,10 @@ updates:
   # uv.lock is the source of truth. Dependabot edits requirements.txt only for
   # the packages it bumps; CI's requirements job catches anything it misses.
   - package-ecosystem: uv
+    assignees:
+      - CtrlAltDevelop
     directory: "/"
+    target-branch: develop
     schedule:
       interval: weekly
     groups:
@@ -25,6 +31,9 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: docker
+    assignees:
+      - CtrlAltDevelop
     directory: "/"
+    target-branch: develop
     schedule:
       interval: weekly

@@ -84,7 +84,7 @@ async def write_everything_then_crash(store: Store) -> None:
     async with store.transaction() as tx:
         await tx.insert_trades([trade(at(0), trade_id=1)])
         await tx.upsert_candles([candle(0)])
-        await tx.save_state("BTC-USDT", {"watermark": 1})
+        await tx.save_states({"BTC-USDT": {"watermark": 1}})
         raise RuntimeError("crash before commit")
 
 
@@ -101,7 +101,7 @@ async def test_a_failed_transaction_leaves_nothing_behind(store: Store) -> None:
 async def test_state_round_trips(store: Store) -> None:
     state = {"watermark": 5, "max_event": 10, "open": [{"tf": "1m", "ohlc": ["1", "2"]}]}
     async with store.transaction() as tx:
-        await tx.save_state("BTC-USDT", state)
+        await tx.save_states({"BTC-USDT": state})
 
     assert await store.load_states(["BTC-USDT", "ETH-USDT"]) == {"BTC-USDT": state}
 

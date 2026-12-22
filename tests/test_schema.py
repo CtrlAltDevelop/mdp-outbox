@@ -68,7 +68,7 @@ def test_invalid_fields_are_refused(field: str, value: str) -> None:
 def test_trade_key_and_millisecond_timestamp() -> None:
     trade = make_trade()
 
-    assert trade.key == ("binance", "42")
+    assert trade.key == ("binance", "BTC-USDT", "42")
     assert trade.ts_ms == 1_790_244_000_123
     assert trade.side is Side.BUY
 
@@ -109,6 +109,7 @@ def test_candle_payload_uses_chart_friendly_field_names() -> None:
         "quote_volume": "4.5",
         "buy_volume": None,
         "sell_volume": None,
+        "vwap": "1.5",
         "trades": 2,
         "closed": True,
     }

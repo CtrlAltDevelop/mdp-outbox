@@ -54,7 +54,7 @@ async def test_replay_moves_accepted_entries_back_to_their_stream(redis: aioredi
     report = await dlq.replay(redis, SYMBOLS, FMT)
 
     assert (report.replayed, report.kept, report.late) == (2, 0, 0)
-    assert await streamed(redis) == ["7", "1"]
+    assert await streamed(redis) == ["7", "BTCUSDT:1"]
     assert await redis.xlen(DLQ_STREAM) == 0
 
 

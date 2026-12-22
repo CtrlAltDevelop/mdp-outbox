@@ -71,7 +71,7 @@ class Normalizer:
         self._clock = clock
         # A dict keeps insertion order, so the oldest key is always first:
         # a FIFO window with O(1) insert, lookup and eviction.
-        self._seen: dict[tuple[str, str], None] = {}
+        self._seen: dict[tuple[str, str, str], None] = {}
 
     def admit(self, trade: Trade) -> Trade | Rejected | None:
         """Return the trade if accepted, a rejection, or ``None`` for a duplicate."""

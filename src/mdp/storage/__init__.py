@@ -7,12 +7,27 @@ redelivered batch are genuinely new, and the candles and checkpoint that
 include them commit or roll back together with them. See ADR 0002.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Protocol
 
 from mdp.schema import Candle, Trade
 from mdp.timeframes import Timeframe
+
+
+@dataclass(frozen=True, slots=True)
+class DayStats:
+    """A window of 1m candles summed up."""
+
+    time: int  # open time of the newest one
+    open: Decimal
+    last: Decimal
+    high: Decimal
+    low: Decimal
+    volume: Decimal
+    quote_volume: Decimal
 
 
 class StoreTransaction(Protocol):
@@ -20,11 +35,25 @@ class StoreTransaction(Protocol):
         """Log the trades; return only those not already logged, first copy of each."""
         ...
 
+    async def logged(self, trades: Sequence[Trade]) -> set[tuple[str, str, str]]:
+        """The keys of those trades that are already in the log."""
+        ...
+
+    async def lock_symbols(self, symbols: Sequence[str]) -> None:
+        """Until the transaction ends, no other one holding these symbols' locks runs."""
+        ...
+
+    async def minutes(self, symbol: str, start_ms: int, end_ms: int) -> list[Candle]:
+        """1m candles in ``[start_ms, end_ms)`` as this transaction sees them, oldest first."""
+        ...
+
     async def upsert_candles(self, candles: Sequence[Candle]) -> None:
         """Write full candle snapshots. Replaying the same snapshot changes nothing."""
         ...
 
-    async def save_state(self, symbol: str, state: dict[str, Any]) -> None: ...
+    async def save_states(self, states: Mapping[str, dict[str, Any]]) -> None:
+        """Checkpoints by symbol."""
+        ...
 
 
 class CandleReader(Protocol):
@@ -32,6 +61,16 @@ class CandleReader(Protocol):
         self, symbol: str, tf: Timeframe, start_ms: int, end_ms: int, limit: int
     ) -> list[Candle]:
         """Candles with ``start_ms <= time < end_ms``, oldest first."""
+        ...
+
+    async def recent_trades(self, symbol: str, limit: int) -> list[Trade]:
+        """The newest ``limit`` logged trades, oldest first."""
+        ...
+
+    async def day_stats(
+        self, symbols: Sequence[str], start_ms: int, end_ms: int
+    ) -> dict[str, DayStats]:
+        """The 1m candles in ``[start_ms, end_ms)`` summed up; symbols with none are absent."""
         ...
 
     async def latest_candle(

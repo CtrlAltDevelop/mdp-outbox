@@ -174,7 +174,7 @@ class _SymbolState:
     # Keys of the trades folded into each open 1m bucket. A duplicate always
     # lands in the same bucket as its original, so this is all the memory
     # dedup needs, and it is dropped the moment the bucket closes.
-    seen: dict[int, set[tuple[str, str]]] = field(default_factory=dict)
+    seen: dict[int, set[tuple[str, str, str]]] = field(default_factory=dict)
     dirty: set[BucketKey] = field(default_factory=set)
 
 

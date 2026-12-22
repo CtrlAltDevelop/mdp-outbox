@@ -1,21 +1,26 @@
 # Market Data Pipeline
 
-[![CI](https://github.com/CtrlAltDevelop/mdp-outbox/actions/workflows/ci.yml/badge.svg)](https://github.com/CtrlAltDevelop/mdp-outbox/actions/workflows/ci.yml "CI status on main")
+<p align="center">
+  <a href="https://ctrlaltdev.me/mdp-outbox/">
+    <img src="https://img.shields.io/badge/WEBSITE-Take_the_tour-0175C2?style=for-the-badge&logo=python&logoColor=white&labelColor=0F172A" alt="Website: take the tour" height="44">
+  </a>
+</p>
+
+[![CI](https://github.com/CtrlAltDevelop/mdp-outbox/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CtrlAltDevelop/mdp-outbox/actions/workflows/ci.yml?query=branch%3Amain "CI status on main")
 [![Release](https://img.shields.io/github/v/release/CtrlAltDevelop/mdp-outbox)](https://github.com/CtrlAltDevelop/mdp-outbox/releases)
 [![PyPI](https://img.shields.io/pypi/v/mdp-outbox)](https://pypi.org/project/mdp-outbox/ "Latest release on PyPI")
+[![downloads](https://img.shields.io/pypi/dm/mdp-outbox)](https://pypistats.org/packages/mdp-outbox)
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue)](https://pypi.org/project/mdp-outbox/ "Supported Python versions")
-![FastAPI](https://img.shields.io/badge/fastapi-%E2%89%A50.115-009688)
-[![TimescaleDB](https://img.shields.io/badge/timescaledb-pg16-FDB515)](https://www.timescale.com/ "Candle and trade storage")
+![FastAPI](https://img.shields.io/badge/fastapi-%E2%89%A50.168-009688)
+[![TimescaleDB](https://img.shields.io/badge/timescaledb-pg18-FDB515)](https://www.timescale.com/ "Candle and trade storage")
 [![Redis](https://img.shields.io/badge/redis-streams-DC382D)](https://redis.io/docs/latest/develop/data-types/streams/ "Transport between ingest and aggregation")
-[![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE "BSD-3-Clause License")
+[![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](https://github.com/CtrlAltDevelop/mdp-outbox/blob/main/LICENSE "BSD-3-Clause License")
 ![Docker](https://img.shields.io/badge/docker-compose-2496ED)
-[![last commit](https://img.shields.io/github/last-commit/CtrlAltDevelop/mdp-outbox)](https://github.com/CtrlAltDevelop/mdp-outbox/commits/main)
+[![last commit](https://img.shields.io/github/last-commit/CtrlAltDevelop/mdp-outbox/main)](https://github.com/CtrlAltDevelop/mdp-outbox/commits/main)
 
 Ingest trades from exchanges and a matching engine, aggregate them into OHLCV
-candles (1m, 5m, 15m, 1h, 4h, 1d) live and historically, and serve them over REST and
+candles (1m, 5m, 15m, 30m, 1h, 2h, 4h, 1d) live and historically, and serve them over REST and
 WebSocket. Built on asyncio, Redis Streams, TimescaleDB and FastAPI.
-
-**[Landing page →](https://ctrlaltdevelop.github.io/mdp-outbox/)**
 
 - **Event-time candles** with a watermark and allowed lateness. Trades that
   arrive shuffled or duplicated give the same candles as in-order ones.
@@ -93,7 +98,7 @@ Host ports can be moved with `MDP_API_PORT`, `MDP_GRAFANA_PORT` and
 and set:
 
 ```bash
-MDP_SOURCE=binance            # or kraken, coinbase
+MDP_SOURCE=binance            # or kraken, coinbase, bybit
 MDP_SYMBOLS=BTC-USDT,ETH-USDT # Kraken, Coinbase: BTC-USD,ETH-USD
 ```
 
@@ -136,7 +141,7 @@ Every adapter produces this, and it is what travels through the stream.
 - Symbols are canonical `BASE-QUOTE`, uppercase. Adapters map venue names
   (`BTCUSDT`, `BTC/USD`) to them.
 - `side` is the taker's side, the aggressor's.
-- `(source, trade_id)` is the identity used for deduplication.
+- `(source, symbol, trade_id)` is the identity used for deduplication.
 - Prices and quantities are decimal strings, never floats. Kraken sends JSON
   numbers, and its adapter parses them straight to `Decimal`.
 
@@ -155,6 +160,7 @@ Every adapter produces this, and it is what travels through the stream.
   "quote_volume": "291182.10406440",
   "buy_volume": "2.10400000",
   "sell_volume": "1.35700000",
+  "vwap": "84104.57",
   "trades": 443,
   "closed": false
 }
@@ -169,6 +175,8 @@ Every adapter produces this, and it is what travels through the stream.
   `null` when it is unknown: Kraken and Coinbase history, candles stored before this split
   existed, a candle that was open during that upgrade, and any higher timeframe
   rolled up from such a minute.
+- `vwap` is `quote_volume / volume`, `null` when the volume is zero. Where a
+  venue's history only approximates `quote_volume` (Kraken, Coinbase), so does it.
 - A minute with no trades has no candle (see ADR 0005).
 
 In TimescaleDB, `candles` is a hypertable keyed on `(symbol, tf, bucket)`,
@@ -180,6 +188,11 @@ kept for seven days, and `aggregator_state` is the per-symbol checkpoint. See
 rolls your 1m history up into both, once), then start the new aggregator, which
 completes the still-open buckets from the stored minutes. Where history begins
 mid-bucket, that first candle holds only the minutes there are.
+
+**Upgrading to 0.4.** Stop `mdp ingest` and `mdp aggregate`, run `mdp migrate`
+(which rolls 1m history up into 30m and 2h once, and indexes the trade log),
+then start them again. Do not run an old and a new ingester side by side:
+Binance trade ids now carry the symbol, so the two would not deduplicate.
 
 ## API
 
@@ -203,11 +216,13 @@ API key for that.
 | Parameter | | |
 | --- | --- | --- |
 | `symbol` | required | a configured symbol, e.g. `BTC-USDT` |
-| `tf` | required | `1m`, `5m`, `15m`, `1h`, `4h` or `1d` |
+| `tf` | required | `1m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h` or `1d` |
 | `from` | optional | epoch ms or ISO 8601; defaults to `limit` buckets before `to` |
 | `to` | optional | epoch ms or ISO 8601, exclusive; defaults to now |
 | `limit` | optional | 1 to 5000, default 1000 |
 | `fill` | optional | `flat` fills holes; off by default |
+| `cursor` | optional | `next_cursor` of the previous page; replaces `from` |
+| `format` | optional | `json` (default) or `csv` |
 
 With `fill=flat`, a bucket with no candle gets one at the previous close with
 zero volume and `trades: 0`, and the response lists those in `filled` (epoch
@@ -224,6 +239,10 @@ curl 'http://localhost:8000/v1/candles?symbol=BTC-USDT&tf=5m&from=2026-09-26T00:
 {"symbol": "BTC-USDT", "tf": "5m", "candles": [{"symbol": "BTC-USDT", "tf": "5m", "time": 1790380800000, "...": "..."}]}
 ```
 
+When the range holds more than `limit` candles the response has a
+`next_cursor`: repeat the request with it as `cursor` until it is `null`. With
+`format=csv` the cursor is in the `X-Next-Cursor` header instead.
+
 It returns 404 for a symbol this deployment does not serve, and 422 for a bad
 timeframe or range.
 
@@ -239,18 +258,32 @@ timeframe or range.
 24 hours back if history is shorter); `time` is the newest candle's. 404 for an
 unknown symbol, or when nothing traded in the window.
 
+### `GET /v1/tickers`
+
+`{"tickers": [...]}`: the above for every symbol, leaving out any that did not
+trade in the window.
+
+### `GET /v1/trades`
+
+`?symbol=BTC-USDT&limit=100` (at most 1000): the newest counted trades, oldest
+first, as `{"symbol": ..., "trades": [...]}`. Late trades are not among them,
+and the log keeps seven days.
+
 ### `GET /v1/symbols`
 
 The symbols this deployment serves and the available timeframes, so a client
 can discover what to ask for.
 
 ```json
-{"symbols": ["BTC-USDT"], "timeframes": ["1m", "5m", "15m", "1h", "4h", "1d"]}
+{"symbols": ["BTC-USDT"], "timeframes": ["1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d"]}
 ```
 
 ### WebSocket `/v1/ws`
 
-Channels are named `candles:{symbol}:{tf}`. A client may hold up to 50.
+Channels are named `candles:{symbol}:{tf}` or `trades:{symbol}`. A client may
+hold up to 50. A `trades:` frame's `data` is an array: the trades newly counted
+in one batch. It has no snapshot and is at most once; use `GET /v1/trades` to
+catch up.
 
 ```jsonc
 // client to server
@@ -337,6 +370,13 @@ public `GET /products/{product_id}/candles` for `repair` and `backfill`. Neither
 needs a key. Symbols are Coinbase product ids, e.g. `BTC-USD`. See the known
 limitations for what its history lacks.
 
+## Bybit
+
+`MDP_SOURCE=bybit` follows the public spot `publicTrade` topic, and
+`MDP_REPAIR_SOURCE=bybit` uses `/v5/market/kline`. Neither needs a key. Symbols
+map by dropping the dash (`BTC-USDT` is `BTCUSDT`). Its history has no trade
+count (stored as 0) and no taker side.
+
 ## The matching engine adapter
 
 `MDP_SOURCE=engine` reads trade events from an engine over WebSocket
@@ -362,6 +402,9 @@ are skipped, so the adapter can read the engine's whole event stream.
   (`malformed`, `unknown_symbol`, `future`, `late`), `stage`, `source`,
   `detail` and the original `payload`:
   `mdp dlq list [--reason R] [--limit N]`.
+- **Purge** what will not be replayed: `mdp dlq purge --reason late`,
+  `--older-than 7d` (`s`, `m`, `h` or `d`), or both. One of them is required.
+  `mdp status --json` prints the status for scripts.
 - **Replay** what is accepted now, after a parser fix or a newly configured
   symbol: `mdp dlq replay [--reason R]`. An entry leaves the stream only after
   its trades were written back; one that is still refused stays. `late` entries
@@ -510,4 +553,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Changes a
 
 ## License
 
-[BSD-3-Clause](LICENSE) © 2026 Mohammad Zarif
+[BSD-3-Clause](https://github.com/CtrlAltDevelop/mdp-outbox/blob/main/LICENSE) © 2026 Mohammad Zarif

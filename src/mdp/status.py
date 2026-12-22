@@ -6,7 +6,7 @@ import json
 import time
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import redis.asyncio as aioredis
 from redis.exceptions import ResponseError
@@ -95,6 +95,10 @@ async def collect(
             )
         )
     return Report(out, {name: dict(counts) for name, counts in dead.items()})
+
+
+def to_json(report: Report) -> str:
+    return json.dumps(asdict(report))
 
 
 def _counts(counts: dict[str, int]) -> str:

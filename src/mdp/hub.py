@@ -33,7 +33,7 @@ from redis.exceptions import RedisError
 
 from mdp.metrics import WS_CHANNELS, WS_CLIENTS, WS_FRAMES, WS_SLOW_DISCONNECTS
 from mdp.schema import SYMBOL_PATTERN, Candle
-from mdp.streams import CANDLE_CHANNEL_PREFIX
+from mdp.streams import CANDLE_CHANNEL_PREFIX, TRADE_CHANNEL_PREFIX
 from mdp.timeframes import Timeframe
 
 log = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ _TIMEFRAMES = "|".join(tf.value for tf in Timeframe)
 CHANNEL_PATTERN = re.compile(
     rf"^{CANDLE_CHANNEL_PREFIX}(?P<symbol>{SYMBOL_PATTERN[1:-1]}):(?P<tf>{_TIMEFRAMES})$"
 )
-
+TRADE_CHANNEL_PATTERN = re.compile(rf"^{TRADE_CHANNEL_PREFIX}(?P<symbol>{SYMBOL_PATTERN[1:-1]})$")
 
 type LatestCandle = Callable[[str, Timeframe], Awaitable[Candle | None]]
 
@@ -94,6 +94,9 @@ class CandleHub:
         self._lock = asyncio.Lock()
         self._active = asyncio.Event()  # set while at least one channel is subscribed
         self._reader: asyncio.Task[None] | None = None
+        # Snapshot reads per channel: at most one running and one waiting.
+        self._running: dict[str, asyncio.Task[Candle | None]] = {}
+        self._waiting: dict[str, asyncio.Task[Candle | None]] = {}
 
     def channels(self) -> list[str]:
         return sorted(self._subscribers)
@@ -106,6 +109,8 @@ class CandleHub:
             self._reader.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._reader
+        for read in [*self._running.values(), *self._waiting.values()]:
+            read.cancel()
         await self._pubsub.aclose()
 
     def connect(self) -> Client:
@@ -131,7 +136,7 @@ class CandleHub:
             return
         tf = Timeframe(match["tf"])
         try:
-            candle = await self._latest(match["symbol"], tf)
+            candle = await self._snapshot(channel, match["symbol"], tf)
         except Exception:  # the live feed works without it
             log.exception("reading the snapshot for %s failed", channel)
             return
@@ -143,6 +148,37 @@ class CandleHub:
             return
         client.floors[channel] = (candle.time, candle.trades)
         client.offer(f'{{"channel":"{channel}","data":{candle.model_dump_json()}}}')
+
+    async def _snapshot(self, channel: str, symbol: str, tf: Timeframe) -> Candle | None:
+        """Read the current candle once for everyone who asks before the read starts.
+
+        Joining a read already running could return a candle older than an
+        update published before this client subscribed, so those wait for the next.
+        """
+        read = self._waiting.get(channel)
+        if read is None:
+            previous = self._running.get(channel)
+            read = self._waiting[channel] = asyncio.create_task(
+                self._read_after(previous, channel, symbol, tf)
+            )
+        return await asyncio.shield(read)  # one client leaving must not cancel the rest
+
+    async def _read_after(
+        self,
+        previous: asyncio.Task[Candle | None] | None,
+        channel: str,
+        symbol: str,
+        tf: Timeframe,
+    ) -> Candle | None:
+        if previous is not None:
+            await asyncio.wait([previous])
+        current = self._running[channel] = self._waiting.pop(channel)
+        try:
+            assert self._latest is not None
+            return await self._latest(symbol, tf)
+        finally:
+            if self._running.get(channel) is current:
+                del self._running[channel]
 
     async def unsubscribe(self, client: Client, channel: str) -> None:
         async with self._lock:

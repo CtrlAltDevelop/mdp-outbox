@@ -6,7 +6,7 @@ round trip per batch whatever its size, rather than one per row.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from importlib.resources import files
 from typing import Any
@@ -17,6 +17,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from mdp.schema import Candle, Trade
+from mdp.storage import DayStats
 from mdp.timeframes import BASE_TIMEFRAME, Timeframe, from_ms, to_ms
 
 _INSERT_TRADES = """
@@ -26,7 +27,7 @@ SELECT * FROM unnest(
     %s::numeric[], %s::numeric[], %s::text[], %s::timestamptz[]
 )
 ON CONFLICT DO NOTHING
-RETURNING source, trade_id
+RETURNING source, symbol, trade_id
 """
 
 # The WHERE clause keeps a closed candle closed: only another closed snapshot
@@ -48,10 +49,36 @@ ON CONFLICT (symbol, tf, bucket) DO UPDATE SET
 WHERE NOT candles.closed OR EXCLUDED.closed
 """
 
-_SAVE_STATE = """
-INSERT INTO aggregator_state (symbol, state) VALUES (%s, %s)
+_SAVE_STATES = """
+INSERT INTO aggregator_state (symbol, state)
+SELECT * FROM unnest(%s::text[], %s::jsonb[])
 ON CONFLICT (symbol) DO UPDATE SET state = EXCLUDED.state, updated_at = now()
 """
+
+_RECENT_TRADES = """
+SELECT ts, source, trade_id, symbol, price, qty, side, ts_ingested FROM trades
+WHERE symbol = %s
+ORDER BY ts DESC, length(trade_id) DESC, trade_id DESC
+LIMIT %s
+"""
+
+_DAY_STATS = """
+SELECT symbol, max(bucket), first(open, bucket), last(close, bucket), max(high), min(low),
+       sum(volume), sum(quote_volume)
+FROM candles
+WHERE symbol = ANY(%s) AND tf = '1m' AND bucket >= %s AND bucket < %s
+GROUP BY symbol
+"""
+
+_SELECT_LOGGED = """
+SELECT source, symbol, trade_id FROM trades
+WHERE (source, trade_id, ts) IN (
+    SELECT * FROM unnest(%s::text[], %s::text[], %s::timestamptz[])
+)
+"""
+
+# Sorted by the caller, so two holders take them in the same order.
+_LOCK_SYMBOL = "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))"
 
 _SELECT_CANDLES = """
 SELECT symbol, tf, bucket, open, high, low, close, volume, quote_volume, buy_volume, trades,
@@ -136,13 +163,36 @@ class _TimescaleTransaction:
                 [t.ts_ingested for t in trades],
             ),
         )
-        inserted = {(row[0], row[1]) for row in await cur.fetchall()}
+        inserted = {(row[0], row[1], row[2]) for row in await cur.fetchall()}
         fresh: list[Trade] = []
         for trade in trades:
             if trade.key in inserted:
                 inserted.discard(trade.key)  # a second copy in the same batch is a duplicate
                 fresh.append(trade)
         return fresh
+
+    async def logged(self, trades: Sequence[Trade]) -> set[tuple[str, str, str]]:
+        cur = await self._conn.execute(
+            _SELECT_LOGGED,
+            (
+                [t.source for t in trades],
+                [t.trade_id for t in trades],
+                [t.ts_exchange for t in trades],
+            ),
+        )
+        found = {(row[0], row[1], row[2]) for row in await cur.fetchall()}
+        return found & {t.key for t in trades}
+
+    async def lock_symbols(self, symbols: Sequence[str]) -> None:
+        for symbol in sorted(symbols):
+            await self._conn.execute(_LOCK_SYMBOL, (symbol,))
+
+    async def minutes(self, symbol: str, start_ms: int, end_ms: int) -> list[Candle]:
+        cur = await self._conn.execute(
+            _SELECT_CANDLES,
+            (symbol, BASE_TIMEFRAME.value, from_ms(start_ms), from_ms(end_ms), None),
+        )
+        return [_candle(row) for row in await cur.fetchall()]
 
     async def upsert_candles(self, candles: Sequence[Candle]) -> None:
         if not candles:
@@ -165,8 +215,12 @@ class _TimescaleTransaction:
             ),
         )
 
-    async def save_state(self, symbol: str, state: dict[str, Any]) -> None:
-        await self._conn.execute(_SAVE_STATE, (symbol, Jsonb(state)))
+    async def save_states(self, states: Mapping[str, dict[str, Any]]) -> None:
+        if not states:
+            return
+        # In symbol order, so two writers lock the rows in the same order.
+        symbols = sorted(states)
+        await self._conn.execute(_SAVE_STATES, (symbols, [Jsonb(states[s]) for s in symbols]))
 
 
 def _candle(row: tuple[Any, ...]) -> Candle:
@@ -218,6 +272,34 @@ class TimescaleStore:
                 _SELECT_CANDLES, (symbol, tf.value, from_ms(start_ms), from_ms(end_ms), limit)
             )
             return [_candle(row) for row in await cur.fetchall()]
+
+    async def recent_trades(self, symbol: str, limit: int) -> list[Trade]:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(_RECENT_TRADES, (symbol, limit))
+            return [
+                Trade(
+                    ts_exchange=ts,
+                    source=source,
+                    trade_id=trade_id,
+                    symbol=name,
+                    price=price,
+                    qty=qty,
+                    side=side,
+                    ts_ingested=ingested,
+                )
+                for ts, source, trade_id, name, price, qty, side, ingested in reversed(
+                    await cur.fetchall()
+                )
+            ]
+
+    async def day_stats(
+        self, symbols: Sequence[str], start_ms: int, end_ms: int
+    ) -> dict[str, DayStats]:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                _DAY_STATS, (list(symbols), from_ms(start_ms), from_ms(end_ms))
+            )
+            return {row[0]: DayStats(to_ms(row[1]), *row[2:]) for row in await cur.fetchall()}
 
     async def latest_candle(
         self, symbol: str, tf: Timeframe, before_ms: int | None = None

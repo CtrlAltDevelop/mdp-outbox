@@ -66,8 +66,8 @@ class FakeVenue:
 async def seed(store: Store, minutes: list[int], watermark: int) -> None:
     async with store.transaction() as tx:
         await tx.upsert_candles([minute(m) for m in minutes])
-        await tx.save_state(
-            "BTC-USDT", {"watermark": watermark, "max_event": watermark, "open": []}
+        await tx.save_states(
+            {"BTC-USDT": {"watermark": watermark, "max_event": watermark, "open": []}}
         )
 
 

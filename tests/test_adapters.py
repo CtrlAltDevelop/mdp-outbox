@@ -63,7 +63,7 @@ def test_binance_fields_map_onto_the_schema() -> None:
     assert first == Trade(
         source="binance",
         symbol="BTC-USDT",
-        trade_id="6715234671",
+        trade_id="BTCUSDT:6715234671",
         price=Decimal("84106.09000000"),
         qty=Decimal("0.00007000"),
         side=Side.SELL,  # "m": true, the buyer was the maker, so the taker sold

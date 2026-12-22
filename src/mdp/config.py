@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-type SourceName = Literal["synthetic", "binance", "kraken", "coinbase", "engine"]
+type SourceName = Literal["synthetic", "binance", "kraken", "coinbase", "bybit", "engine"]
 
 
 class Settings(BaseSettings):
@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     batch_size: int = Field(default=1_000, gt=0)
 
     # Repair
-    repair_source: Literal["binance", "kraken", "coinbase"] = "binance"
+    repair_source: Literal["binance", "kraken", "coinbase", "bybit"] = "binance"
     repair_interval_s: float = Field(default=60.0, gt=0)
     repair_lookback_minutes: int = Field(default=24 * 60, gt=0)
 

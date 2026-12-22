@@ -20,7 +20,9 @@ class Timeframe(StrEnum):
     M1 = "1m"
     M5 = "5m"
     M15 = "15m"
+    M30 = "30m"
     H1 = "1h"
+    H2 = "2h"
     H4 = "4h"
     D1 = "1d"
 
@@ -41,7 +43,9 @@ _TIMEFRAME_MS: dict[Timeframe, int] = {
     Timeframe.M1: 60_000,
     Timeframe.M5: 300_000,
     Timeframe.M15: 900_000,
+    Timeframe.M30: 1_800_000,
     Timeframe.H1: 3_600_000,
+    Timeframe.H2: 7_200_000,
     Timeframe.H4: 14_400_000,
     Timeframe.D1: 86_400_000,
 }
