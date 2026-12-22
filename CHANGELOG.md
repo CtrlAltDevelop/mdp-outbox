@@ -7,6 +7,45 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-22
+
+**Breaking:** two new timeframes, `vwap` in the candle payload, `next_cursor` in
+`/v1/candles`, a new identity for Binance trades, and `bybit` for `MDP_SOURCE`
+and `MDP_REPAIR_SOURCE`. Upgrading: stop the ingester and aggregator, run `mdp
+migrate`, start them again.
+
+### Added
+
+- 30m and 2h timeframes; `mdp migrate` rolls existing 1m history up once.
+- `vwap` on candles.
+- Bybit spot: live trades and kline repair.
+- `GET /v1/trades`, `GET /v1/tickers` and a `trades:{symbol}` WebSocket channel.
+- `format=csv` and cursor pagination on `/v1/candles`.
+- `mdp dlq purge` by reason or age, and `mdp status --json`.
+
+### Changed
+
+- **Behaviour:** a closing candle above 1m is rebuilt from its stored 1m
+  candles, so it includes minutes written by repair or backfill.
+- **Behaviour:** Binance `trade_id` is now `BTCUSDT:123`, and deduplication is by
+  source, symbol and id. Do not run old and new ingesters side by side.
+- **Behaviour:** a redelivered trade already in the log counts as a duplicate,
+  not as a `late` dead letter.
+- `mdp backfill` rolls up only the buckets its range reaches.
+- Faster: the ticker is summed in the database (one symbol, 1440 minutes: 5.8 ms
+  to 0.9 ms), checkpoints are saved in one statement (50 symbols: 6.6 ms to 0.9
+  ms), and WebSocket clients subscribing together share one snapshot read.
+  Measured locally against TimescaleDB in Docker.
+
+### Fixed
+
+- Trades from different symbols sharing a trade number are no longer dropped.
+- A higher-timeframe candle still open during a repair no longer overwrites the
+  repaired minutes when it closes.
+- Redelivery after a commit no longer dead-letters counted trades as `late`.
+- A non-UTF-8 engine entry or WebSocket frame no longer crash-loops the ingester.
+- A `from`/`to` near the start of the calendar no longer returns 500.
+
 ## [0.3.0] - 2026-12-15
 
 **Breaking:** the candle payload gains `buy_volume` and `sell_volume`, the
@@ -152,7 +191,8 @@ any `MDP_*` setting.
   whole pipeline on the synthetic source.
 - Benchmarks for aggregator throughput, end-to-end latency and storage.
 
-[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.1...v0.2.2
