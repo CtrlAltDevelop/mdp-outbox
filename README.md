@@ -1,21 +1,26 @@
 # Market Data Pipeline
 
-[![CI](https://github.com/CtrlAltDevelop/mdp-outbox/actions/workflows/ci.yml/badge.svg)](https://github.com/CtrlAltDevelop/mdp-outbox/actions/workflows/ci.yml "CI status on main")
+<p align="center">
+  <a href="https://ctrlaltdev.me/mdp-outbox/">
+    <img src="https://img.shields.io/badge/WEBSITE-Take_the_tour-0175C2?style=for-the-badge&logo=python&logoColor=white&labelColor=0F172A" alt="Website: take the tour" height="44">
+  </a>
+</p>
+
+[![CI](https://github.com/CtrlAltDevelop/mdp-outbox/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CtrlAltDevelop/mdp-outbox/actions/workflows/ci.yml?query=branch%3Amain "CI status on main")
 [![Release](https://img.shields.io/github/v/release/CtrlAltDevelop/mdp-outbox)](https://github.com/CtrlAltDevelop/mdp-outbox/releases)
 [![PyPI](https://img.shields.io/pypi/v/mdp-outbox)](https://pypi.org/project/mdp-outbox/ "Latest release on PyPI")
+[![downloads](https://img.shields.io/pypi/dm/mdp-outbox)](https://pypistats.org/packages/mdp-outbox)
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue)](https://pypi.org/project/mdp-outbox/ "Supported Python versions")
-![FastAPI](https://img.shields.io/badge/fastapi-%E2%89%A50.115-009688)
-[![TimescaleDB](https://img.shields.io/badge/timescaledb-pg16-FDB515)](https://www.timescale.com/ "Candle and trade storage")
+![FastAPI](https://img.shields.io/badge/fastapi-%E2%89%A50.168-009688)
+[![TimescaleDB](https://img.shields.io/badge/timescaledb-pg18-FDB515)](https://www.timescale.com/ "Candle and trade storage")
 [![Redis](https://img.shields.io/badge/redis-streams-DC382D)](https://redis.io/docs/latest/develop/data-types/streams/ "Transport between ingest and aggregation")
-[![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](LICENSE "BSD-3-Clause License")
+[![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue.svg)](https://github.com/CtrlAltDevelop/mdp-outbox/blob/main/LICENSE "BSD-3-Clause License")
 ![Docker](https://img.shields.io/badge/docker-compose-2496ED)
-[![last commit](https://img.shields.io/github/last-commit/CtrlAltDevelop/mdp-outbox)](https://github.com/CtrlAltDevelop/mdp-outbox/commits/main)
+[![last commit](https://img.shields.io/github/last-commit/CtrlAltDevelop/mdp-outbox/main)](https://github.com/CtrlAltDevelop/mdp-outbox/commits/main)
 
 Ingest trades from exchanges and a matching engine, aggregate them into OHLCV
 candles (1m, 5m, 15m, 1h, 4h, 1d) live and historically, and serve them over REST and
 WebSocket. Built on asyncio, Redis Streams, TimescaleDB and FastAPI.
-
-**[Landing page →](https://ctrlaltdev.me/mdp-outbox/)**
 
 - **Event-time candles** with a watermark and allowed lateness. Trades that
   arrive shuffled or duplicated give the same candles as in-order ones.
@@ -510,4 +515,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Changes a
 
 ## License
 
-[BSD-3-Clause](LICENSE) © 2026 Mohammad Zarif
+[BSD-3-Clause](https://github.com/CtrlAltDevelop/mdp-outbox/blob/main/LICENSE) © 2026 Mohammad Zarif
