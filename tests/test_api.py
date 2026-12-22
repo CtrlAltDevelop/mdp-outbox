@@ -25,7 +25,7 @@ from mdp.api import Backend, create_app
 from mdp.schema import Candle
 from mdp.storage.memory import MemoryStore
 from mdp.streams import candle_channel
-from mdp.timeframes import Timeframe, to_ms
+from mdp.timeframes import Timeframe, from_ms, to_ms
 from tests.helpers import at
 
 REDIS_URL = os.environ.get("REDIS_URL", "")
@@ -229,3 +229,22 @@ def test_websocket_answers_a_binary_frame_with_an_error(api: Harness) -> None:
         assert ws.receive_json()["op"] == "error"
         ws.send_json({"op": "subscribe", "channel": CHANNEL})
         assert ws.receive_json() == {"op": "subscribed", "channel": CHANNEL}
+
+
+@pytest.mark.parametrize("fill", [None, "flat"])
+def test_an_extreme_early_to_is_an_empty_page_not_a_500(
+    api: Harness, fill: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read = api.store.get_candles
+
+    async def like_timescale(
+        symbol: str, tf: Timeframe, start_ms: int, end_ms: int, limit: int
+    ) -> list[Candle]:
+        from_ms(start_ms)  # the SQL store converts its bounds to datetimes
+        return await read(symbol, tf, start_ms, end_ms, limit)
+
+    monkeypatch.setattr(api.store, "get_candles", like_timescale)
+    params = {"symbol": "BTC-USDT", "tf": "1d", "to": "0001-01-02T00:00:00Z"}
+    response = api.client.get("/v1/candles", params=params | ({"fill": fill} if fill else {}))
+
+    assert (response.status_code, response.json()["candles"]) == (200, [])

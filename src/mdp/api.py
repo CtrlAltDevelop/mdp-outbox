@@ -49,6 +49,7 @@ MAX_LIMIT = 5_000
 MAX_CHANNELS_PER_CLIENT = 50
 API_KEY_HEADER = "X-API-Key"
 AUTH_TIMEOUT_S = 10.0
+_EARLIEST_MS = to_ms(datetime.min.replace(tzinfo=UTC))
 _UNAUTHORIZED = {"op": "error", "error": "unauthorized"}
 _api_key_header = APIKeyHeader(name=API_KEY_HEADER, auto_error=False)
 
@@ -75,12 +76,13 @@ def parse_time(value: str) -> int:
     try:
         if value.lstrip("-").isdigit():
             ms = int(value)
-            from_ms(ms)  # out of datetime's range: refuse it here, not as a 500 later
-            return ms
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        else:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            ms = to_ms(parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC))
+        from_ms(ms)  # out of datetime's range: refuse it here, not as a 500 later
     except (ValueError, OverflowError):
         raise HTTPException(422, f"not a timestamp: {value!r}") from None
-    return to_ms(parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC))
+    return ms
 
 
 class SymbolsResponse(BaseModel):
@@ -184,7 +186,7 @@ async def candles(
     state = request.app.state
     _known_symbol(request, symbol)
     end_ms = parse_time(end) if end else to_ms(datetime.now(UTC))
-    start_ms = parse_time(start) if start else end_ms - limit * tf.ms
+    start_ms = parse_time(start) if start else max(end_ms - limit * tf.ms, _EARLIEST_MS)
     if start_ms >= end_ms:
         raise HTTPException(422, "`from` must be before `to`")
     rows = await state.store.get_candles(symbol, tf, start_ms, end_ms, limit)
