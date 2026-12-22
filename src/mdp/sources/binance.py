@@ -55,7 +55,7 @@ def parse_message(
                 SOURCE,
                 raw,
                 symbol=symbol,
-                trade_id=str(data["t"]),
+                trade_id=f"{data['s']}:{data['t']}",  # ids are numbered per symbol
                 price=data["p"],
                 qty=data["q"],
                 side=Side.SELL if data["m"] else Side.BUY,

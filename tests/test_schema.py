@@ -68,7 +68,7 @@ def test_invalid_fields_are_refused(field: str, value: str) -> None:
 def test_trade_key_and_millisecond_timestamp() -> None:
     trade = make_trade()
 
-    assert trade.key == ("binance", "42")
+    assert trade.key == ("binance", "BTC-USDT", "42")
     assert trade.ts_ms == 1_790_244_000_123
     assert trade.side is Side.BUY
 

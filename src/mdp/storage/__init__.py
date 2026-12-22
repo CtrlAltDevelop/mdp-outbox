@@ -20,6 +20,18 @@ class StoreTransaction(Protocol):
         """Log the trades; return only those not already logged, first copy of each."""
         ...
 
+    async def logged(self, trades: Sequence[Trade]) -> set[tuple[str, str, str]]:
+        """The keys of those trades that are already in the log."""
+        ...
+
+    async def lock_symbols(self, symbols: Sequence[str]) -> None:
+        """Until the transaction ends, no other one holding these symbols' locks runs."""
+        ...
+
+    async def minutes(self, symbol: str, start_ms: int, end_ms: int) -> list[Candle]:
+        """1m candles in ``[start_ms, end_ms)`` as this transaction sees them, oldest first."""
+        ...
+
     async def upsert_candles(self, candles: Sequence[Candle]) -> None:
         """Write full candle snapshots. Replaying the same snapshot changes nothing."""
         ...

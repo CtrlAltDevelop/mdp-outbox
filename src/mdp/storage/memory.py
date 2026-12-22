@@ -10,10 +10,9 @@ from __future__ import annotations
 import copy
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from decimal import Decimal
 from typing import Any
 
-from mdp.schema import Candle, Trade
+from mdp.schema import Candle, Trade, roll_up
 from mdp.timeframes import BASE_TIMEFRAME, Timeframe
 
 type CandleKey = tuple[str, Timeframe, int]
@@ -22,7 +21,7 @@ type CandleKey = tuple[str, Timeframe, int]
 class _MemoryTransaction:
     def __init__(self, store: MemoryStore) -> None:
         self._store = store
-        self.trade_keys: set[tuple[str, str]] = set()
+        self.trade_keys: set[tuple[str, str, str]] = set()
         self.candles: dict[CandleKey, Candle] = {}
         self.states: dict[str, dict[str, Any]] = {}
 
@@ -34,6 +33,23 @@ class _MemoryTransaction:
             self.trade_keys.add(trade.key)
             fresh.append(trade)
         return fresh
+
+    async def logged(self, trades: Sequence[Trade]) -> set[tuple[str, str, str]]:
+        return {t.key for t in trades} & (self._store.trade_keys | self.trade_keys)
+
+    async def lock_symbols(self, symbols: Sequence[str]) -> None:
+        return None  # one process, and writes apply all at once on commit
+
+    async def minutes(self, symbol: str, start_ms: int, end_ms: int) -> list[Candle]:
+        merged = self._store.candles | self.candles
+        return sorted(
+            (
+                c
+                for (s, tf, time), c in merged.items()
+                if s == symbol and tf is BASE_TIMEFRAME and start_ms <= time < end_ms
+            ),
+            key=lambda c: c.time,
+        )
 
     async def upsert_candles(self, candles: Sequence[Candle]) -> None:
         for candle in candles:
@@ -49,7 +65,7 @@ class _MemoryTransaction:
 
 class MemoryStore:
     def __init__(self) -> None:
-        self.trade_keys: set[tuple[str, str]] = set()
+        self.trade_keys: set[tuple[str, str, str]] = set()
         self.candles: dict[CandleKey, Candle] = {}
         self.states: dict[str, dict[str, Any]] = {}
 
@@ -105,22 +121,7 @@ class MemoryStore:
                 groups.setdefault(tf.floor(time), []).append(candle)
         for bucket, minutes in groups.items():
             minutes.sort(key=lambda c: c.time)
-            buys = [c.buy_volume for c in minutes if c.buy_volume is not None]
-            self.candles[(symbol, tf, bucket)] = Candle(
-                symbol=symbol,
-                tf=tf,
-                time=bucket,
-                open=minutes[0].open,
-                high=max(c.high for c in minutes),
-                low=min(c.low for c in minutes),
-                close=minutes[-1].close,
-                volume=sum((c.volume for c in minutes), Decimal(0)),
-                quote_volume=sum((c.quote_volume for c in minutes), Decimal(0)),
-                # A split over only some of the minutes would understate both sides.
-                buy_volume=sum(buys, Decimal(0)) if len(buys) == len(minutes) else None,
-                trades=sum(c.trades for c in minutes),
-                closed=True,
-            )
+            self.candles[(symbol, tf, bucket)] = roll_up(tf, minutes)
         return len(groups)
 
     async def ping(self) -> None:

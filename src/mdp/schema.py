@@ -8,6 +8,7 @@ source sent.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -63,9 +64,9 @@ class Trade(BaseModel):
         return value.astimezone(UTC)
 
     @property
-    def key(self) -> tuple[str, str]:
-        """Identity for deduplication: a trade id is only unique within its source."""
-        return (self.source, self.trade_id)
+    def key(self) -> tuple[str, str, str]:
+        """Identity for deduplication: venues number trades per source and symbol."""
+        return (self.source, self.symbol, self.trade_id)
 
     @cached_property
     def ts_ms(self) -> int:
@@ -106,3 +107,23 @@ class Candle(BaseModel):
     @property
     def key(self) -> tuple[str, Timeframe, int]:
         return (self.symbol, self.tf, self.time)
+
+
+def roll_up(tf: Timeframe, minutes: Sequence[Candle]) -> Candle:
+    """The closed ``tf`` candle made of these 1m candles: one bucket, oldest first."""
+    buys = [c.buy_volume for c in minutes if c.buy_volume is not None]
+    return Candle(
+        symbol=minutes[0].symbol,
+        tf=tf,
+        time=tf.floor(minutes[0].time),
+        open=minutes[0].open,
+        high=max(c.high for c in minutes),
+        low=min(c.low for c in minutes),
+        close=minutes[-1].close,
+        volume=sum((c.volume for c in minutes), Decimal(0)),
+        quote_volume=sum((c.quote_volume for c in minutes), Decimal(0)),
+        # A split over only some of the minutes would understate both sides.
+        buy_volume=sum(buys, Decimal(0)) if len(buys) == len(minutes) else None,
+        trades=sum(c.trades for c in minutes),
+        closed=True,
+    )

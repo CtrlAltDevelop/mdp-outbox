@@ -26,7 +26,7 @@ SELECT * FROM unnest(
     %s::numeric[], %s::numeric[], %s::text[], %s::timestamptz[]
 )
 ON CONFLICT DO NOTHING
-RETURNING source, trade_id
+RETURNING source, symbol, trade_id
 """
 
 # The WHERE clause keeps a closed candle closed: only another closed snapshot
@@ -52,6 +52,16 @@ _SAVE_STATE = """
 INSERT INTO aggregator_state (symbol, state) VALUES (%s, %s)
 ON CONFLICT (symbol) DO UPDATE SET state = EXCLUDED.state, updated_at = now()
 """
+
+_SELECT_LOGGED = """
+SELECT source, symbol, trade_id FROM trades
+WHERE (source, trade_id, ts) IN (
+    SELECT * FROM unnest(%s::text[], %s::text[], %s::timestamptz[])
+)
+"""
+
+# Sorted by the caller, so two holders take them in the same order.
+_LOCK_SYMBOL = "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))"
 
 _SELECT_CANDLES = """
 SELECT symbol, tf, bucket, open, high, low, close, volume, quote_volume, buy_volume, trades,
@@ -136,13 +146,36 @@ class _TimescaleTransaction:
                 [t.ts_ingested for t in trades],
             ),
         )
-        inserted = {(row[0], row[1]) for row in await cur.fetchall()}
+        inserted = {(row[0], row[1], row[2]) for row in await cur.fetchall()}
         fresh: list[Trade] = []
         for trade in trades:
             if trade.key in inserted:
                 inserted.discard(trade.key)  # a second copy in the same batch is a duplicate
                 fresh.append(trade)
         return fresh
+
+    async def logged(self, trades: Sequence[Trade]) -> set[tuple[str, str, str]]:
+        cur = await self._conn.execute(
+            _SELECT_LOGGED,
+            (
+                [t.source for t in trades],
+                [t.trade_id for t in trades],
+                [t.ts_exchange for t in trades],
+            ),
+        )
+        found = {(row[0], row[1], row[2]) for row in await cur.fetchall()}
+        return found & {t.key for t in trades}
+
+    async def lock_symbols(self, symbols: Sequence[str]) -> None:
+        for symbol in sorted(symbols):
+            await self._conn.execute(_LOCK_SYMBOL, (symbol,))
+
+    async def minutes(self, symbol: str, start_ms: int, end_ms: int) -> list[Candle]:
+        cur = await self._conn.execute(
+            _SELECT_CANDLES,
+            (symbol, BASE_TIMEFRAME.value, from_ms(start_ms), from_ms(end_ms), None),
+        )
+        return [_candle(row) for row in await cur.fetchall()]
 
     async def upsert_candles(self, candles: Sequence[Candle]) -> None:
         if not candles:

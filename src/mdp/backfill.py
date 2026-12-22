@@ -310,7 +310,10 @@ class Backfiller:
     async def _write(self, symbol: str, candles: list[Candle], start_ms: int, settled: int) -> None:
         if candles:
             async with self._store.transaction() as tx:
+                await tx.lock_symbols([symbol])  # not while the aggregator closes a bucket
                 await tx.upsert_candles(candles)
+        # Read again: the watermark may have closed a bucket while we were fetching.
+        settled = max(settled, await self.settled_before(symbol))
         for tf in TIMEFRAMES[1:]:
             await self._store.rollup(symbol, tf, start_ms, settled)
 
