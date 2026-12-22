@@ -104,6 +104,12 @@ class Candle(BaseModel):
     def sell_volume(self) -> DecimalStr | None:
         return None if self.buy_volume is None else self.volume - self.buy_volume
 
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def vwap(self) -> DecimalStr | None:
+        """Volume-weighted average price; None for a candle with no volume (a filled one)."""
+        return self.quote_volume / self.volume if self.volume else None
+
     @property
     def key(self) -> tuple[str, Timeframe, int]:
         return (self.symbol, self.tf, self.time)

@@ -29,7 +29,7 @@ def test_buckets_align_to_utc() -> None:
 
     assert from_ms(M15.floor(ts)) == datetime.fromisoformat("2026-09-24T10:45:00+00:00")
     assert from_ms(H4.floor(ts)) == datetime.fromisoformat("2026-09-24T08:00:00+00:00")
-    assert [tf.value for tf in TIMEFRAMES] == ["1m", "5m", "15m", "1h", "4h", "1d"]
+    assert [tf.value for tf in TIMEFRAMES] == ["1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d"]
 
 
 async def test_rollup_writes_the_partial_first_bucket(store: Store) -> None:

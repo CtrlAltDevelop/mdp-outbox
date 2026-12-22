@@ -63,6 +63,10 @@ class CandleReader(Protocol):
         """Candles with ``start_ms <= time < end_ms``, oldest first."""
         ...
 
+    async def recent_trades(self, symbol: str, limit: int) -> list[Trade]:
+        """The newest ``limit`` logged trades, oldest first."""
+        ...
+
     async def day_stats(
         self, symbols: Sequence[str], start_ms: int, end_ms: int
     ) -> dict[str, DayStats]:

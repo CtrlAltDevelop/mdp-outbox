@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS trades (
     PRIMARY KEY (source, trade_id, ts)
 );
 SELECT create_hypertable('trades', by_range('ts', INTERVAL '1 day'), if_not_exists => TRUE);
+-- For `GET /v1/trades`: a symbol's newest trades.
+CREATE INDEX IF NOT EXISTS trades_symbol_ts ON trades (symbol, ts DESC);
 
 -- One row per (symbol, timeframe, bucket). Rows are whole snapshots, so an
 -- upsert that replays an old write leaves the row exactly as it was.
@@ -73,6 +75,37 @@ BEGIN
                sum(c.trades), true
         FROM candles c
         CROSS JOIN (VALUES ('15m', INTERVAL '15 minutes'), ('4h', INTERVAL '4 hours'))
+            AS w(tf, width)
+        LEFT JOIN aggregator_state s ON s.symbol = c.symbol
+        WHERE c.tf = '1m'
+        GROUP BY c.symbol, w.tf, w.width, time_bucket(w.width, c.bucket), s.state
+        HAVING time_bucket(w.width, min(c.bucket)) + w.width <= coalesce(
+            to_timestamp((s.state ->> 'watermark')::bigint / 1000.0),
+            now() - INTERVAL '2 minutes'
+        )
+        ON CONFLICT DO NOTHING;
+    END IF;
+END
+$$;
+
+-- 30m and 2h came later still: the same one-off roll-up. Buckets the
+-- aggregator's watermark has not passed are left to the live path, which seeds
+-- them from the same 1m rows. A bucket where history begins is kept although
+-- partial, as it is in every other timeframe.
+DO $$
+BEGIN
+    INSERT INTO schema_migrations (name) VALUES ('rollup-30m-2h') ON CONFLICT DO NOTHING;
+    IF FOUND THEN
+        INSERT INTO candles
+            (symbol, tf, bucket, open, high, low, close, volume, quote_volume, buy_volume,
+             trades, closed)
+        SELECT c.symbol, w.tf, time_bucket(w.width, c.bucket),
+               first(c.open, c.bucket), max(c.high), min(c.low), last(c.close, c.bucket),
+               sum(c.volume), sum(c.quote_volume),
+               CASE WHEN count(c.buy_volume) = count(*) THEN sum(c.buy_volume) END,
+               sum(c.trades), true
+        FROM candles c
+        CROSS JOIN (VALUES ('30m', INTERVAL '30 minutes'), ('2h', INTERVAL '2 hours'))
             AS w(tf, width)
         LEFT JOIN aggregator_state s ON s.symbol = c.symbol
         WHERE c.tf = '1m'

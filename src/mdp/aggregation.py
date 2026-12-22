@@ -45,7 +45,14 @@ from mdp.metrics import (
 from mdp.normalizer import Rejected, RejectReason
 from mdp.schema import Candle, Trade, roll_up
 from mdp.storage import Store, StoreTransaction
-from mdp.streams import DLQ_STREAM, candle_channel, dead_letter, decode_trade, trades_stream
+from mdp.streams import (
+    DLQ_STREAM,
+    candle_channel,
+    dead_letter,
+    decode_trade,
+    trade_channel,
+    trades_stream,
+)
 from mdp.timeframes import BASE_TIMEFRAME, from_ms
 
 log = logging.getLogger(__name__)
@@ -230,7 +237,7 @@ class AggregationService:
                 candles = await self._checkpoint(tx, candles, touched)
 
         rejected.extend(self._late(trade) for trade in late)
-        await self._finish(entries, candles, rejected)
+        await self._finish(entries, candles, rejected, fresh)
         self._record(on_time, fresh, candles, rejected)
         return candles
 
@@ -299,7 +306,11 @@ class AggregationService:
         return Rejected(trade.source, RejectReason.LATE, trade.model_dump_json(), detail)
 
     async def _finish(
-        self, entries: Sequence[Entry], candles: Sequence[Candle], rejected: Sequence[Rejected]
+        self,
+        entries: Sequence[Entry],
+        candles: Sequence[Candle],
+        rejected: Sequence[Rejected],
+        fresh: Sequence[Trade],
     ) -> None:
         """Dead-letter, publish and acknowledge in one round trip, after the commit."""
         if not entries and not candles:
@@ -314,6 +325,12 @@ class AggregationService:
             )
         for candle in candles:
             pipe.publish(candle_channel(candle.symbol, candle.tf), candle.model_dump_json())
+        # One frame per symbol and batch, so a burst cannot overflow a client's queue.
+        trades: dict[str, list[str]] = {}
+        for trade in fresh:
+            trades.setdefault(trade.symbol, []).append(trade.model_dump_json())
+        for symbol, items in trades.items():
+            pipe.publish(trade_channel(symbol), f"[{','.join(items)}]")
         by_stream: dict[bytes, list[bytes]] = {}
         for stream, message_id, _ in entries:
             by_stream.setdefault(stream, []).append(message_id)

@@ -55,6 +55,13 @@ SELECT * FROM unnest(%s::text[], %s::jsonb[])
 ON CONFLICT (symbol) DO UPDATE SET state = EXCLUDED.state, updated_at = now()
 """
 
+_RECENT_TRADES = """
+SELECT ts, source, trade_id, symbol, price, qty, side, ts_ingested FROM trades
+WHERE symbol = %s
+ORDER BY ts DESC, length(trade_id) DESC, trade_id DESC
+LIMIT %s
+"""
+
 _DAY_STATS = """
 SELECT symbol, max(bucket), first(open, bucket), last(close, bucket), max(high), min(low),
        sum(volume), sum(quote_volume)
@@ -265,6 +272,25 @@ class TimescaleStore:
                 _SELECT_CANDLES, (symbol, tf.value, from_ms(start_ms), from_ms(end_ms), limit)
             )
             return [_candle(row) for row in await cur.fetchall()]
+
+    async def recent_trades(self, symbol: str, limit: int) -> list[Trade]:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(_RECENT_TRADES, (symbol, limit))
+            return [
+                Trade(
+                    ts_exchange=ts,
+                    source=source,
+                    trade_id=trade_id,
+                    symbol=name,
+                    price=price,
+                    qty=qty,
+                    side=side,
+                    ts_ingested=ingested,
+                )
+                for ts, source, trade_id, name, price, qty, side, ingested in reversed(
+                    await cur.fetchall()
+                )
+            ]
 
     async def day_stats(
         self, symbols: Sequence[str], start_ms: int, end_ms: int

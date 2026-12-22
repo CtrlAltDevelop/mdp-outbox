@@ -33,7 +33,7 @@ from redis.exceptions import RedisError
 
 from mdp.metrics import WS_CHANNELS, WS_CLIENTS, WS_FRAMES, WS_SLOW_DISCONNECTS
 from mdp.schema import SYMBOL_PATTERN, Candle
-from mdp.streams import CANDLE_CHANNEL_PREFIX
+from mdp.streams import CANDLE_CHANNEL_PREFIX, TRADE_CHANNEL_PREFIX
 from mdp.timeframes import Timeframe
 
 log = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ _TIMEFRAMES = "|".join(tf.value for tf in Timeframe)
 CHANNEL_PATTERN = re.compile(
     rf"^{CANDLE_CHANNEL_PREFIX}(?P<symbol>{SYMBOL_PATTERN[1:-1]}):(?P<tf>{_TIMEFRAMES})$"
 )
-
+TRADE_CHANNEL_PATTERN = re.compile(rf"^{TRADE_CHANNEL_PREFIX}(?P<symbol>{SYMBOL_PATTERN[1:-1]})$")
 
 type LatestCandle = Callable[[str, Timeframe], Awaitable[Candle | None]]
 

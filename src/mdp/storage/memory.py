@@ -22,21 +22,21 @@ type CandleKey = tuple[str, Timeframe, int]
 class _MemoryTransaction:
     def __init__(self, store: MemoryStore) -> None:
         self._store = store
-        self.trade_keys: set[tuple[str, str, str]] = set()
+        self.trades: dict[tuple[str, str, str], Trade] = {}
         self.candles: dict[CandleKey, Candle] = {}
         self.states: dict[str, dict[str, Any]] = {}
 
     async def insert_trades(self, trades: Sequence[Trade]) -> list[Trade]:
         fresh: list[Trade] = []
         for trade in trades:
-            if trade.key in self._store.trade_keys or trade.key in self.trade_keys:
+            if trade.key in self._store.trades or trade.key in self.trades:
                 continue
-            self.trade_keys.add(trade.key)
+            self.trades[trade.key] = trade
             fresh.append(trade)
         return fresh
 
     async def logged(self, trades: Sequence[Trade]) -> set[tuple[str, str, str]]:
-        return {t.key for t in trades} & (self._store.trade_keys | self.trade_keys)
+        return {t.key for t in trades} & (self._store.trades.keys() | self.trades.keys())
 
     async def lock_symbols(self, symbols: Sequence[str]) -> None:
         return None  # one process, and writes apply all at once on commit
@@ -66,7 +66,7 @@ class _MemoryTransaction:
 
 class MemoryStore:
     def __init__(self) -> None:
-        self.trade_keys: set[tuple[str, str, str]] = set()
+        self.trades: dict[tuple[str, str, str], Trade] = {}
         self.candles: dict[CandleKey, Candle] = {}
         self.states: dict[str, dict[str, Any]] = {}
 
@@ -74,7 +74,7 @@ class MemoryStore:
     async def transaction(self) -> AsyncIterator[_MemoryTransaction]:
         tx = _MemoryTransaction(self)
         yield tx
-        self.trade_keys |= tx.trade_keys
+        self.trades.update(tx.trades)
         self.candles.update(tx.candles)
         self.states.update(tx.states)
 
@@ -89,6 +89,13 @@ class MemoryStore:
             key=lambda c: c.time,
         )
         return [c for c in rows if start_ms <= c.time < end_ms][:limit]
+
+    async def recent_trades(self, symbol: str, limit: int) -> list[Trade]:
+        rows = sorted(
+            (t for t in self.trades.values() if t.symbol == symbol),
+            key=lambda t: (t.ts_exchange, len(t.trade_id), t.trade_id),
+        )
+        return rows[-limit:]
 
     async def day_stats(
         self, symbols: Sequence[str], start_ms: int, end_ms: int

@@ -125,6 +125,7 @@ def test_candles_in_a_range_oldest_first(api: Harness) -> None:
         "quote_volume": "150.0",
         "buy_volume": None,
         "sell_volume": None,
+        "vwap": "100",
         "trades": 3,
         "closed": True,
     }
@@ -162,7 +163,7 @@ def test_symbols_lists_what_this_deployment_serves(api: Harness) -> None:
 
     assert body == {
         "symbols": ["BTC-USDT", "ETH-USDT"],
-        "timeframes": ["1m", "5m", "15m", "1h", "4h", "1d"],
+        "timeframes": ["1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d"],
     }
 
 
