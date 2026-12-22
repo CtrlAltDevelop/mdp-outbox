@@ -40,7 +40,7 @@ from mdp import __version__
 from mdp.fill import fill_flat
 from mdp.hub import CHANNEL_PATTERN, CandleHub, Client, ClientTooSlowError
 from mdp.schema import Candle, DecimalStr
-from mdp.storage import CandleReader
+from mdp.storage import CandleReader, DayStats
 from mdp.timeframes import Timeframe, from_ms, to_ms
 
 log = logging.getLogger(__name__)
@@ -56,6 +56,10 @@ _api_key_header = APIKeyHeader(name=API_KEY_HEADER, auto_error=False)
 
 class Backend(CandleReader, Protocol):
     async def ping(self) -> None: ...
+
+    async def day_stats(
+        self, symbols: Sequence[str], start_ms: int, end_ms: int
+    ) -> dict[str, DayStats]: ...
 
 
 type Resources = Callable[[], AbstractAsyncContextManager[tuple[Backend, aioredis.Redis]]]
@@ -125,8 +129,6 @@ class TickerResponse(BaseModel):
     volume: DecimalStr
     quote_volume: DecimalStr
 
-
-_DAY_MINUTES = Timeframe.D1.ms // Timeframe.M1.ms
 
 router = APIRouter()  # data: behind the API key, when one is set
 public = APIRouter()  # probes, and the WebSocket, which checks the key itself
@@ -208,24 +210,29 @@ async def candles(
 async def ticker(request: Request, symbol: str) -> TickerResponse:
     """Last price, 24h change, high, low and volume."""
     _known_symbol(request, symbol)
-    end_ms = Timeframe.M1.floor(to_ms(datetime.now(UTC))) + Timeframe.M1.ms
-    rows = await request.app.state.store.get_candles(
-        symbol, Timeframe.M1, end_ms - Timeframe.D1.ms, end_ms, _DAY_MINUTES
-    )
-    if not rows:
+    stats = await _day_stats(request.app.state.store, [symbol])
+    if symbol not in stats:
         raise HTTPException(404, f"no trades for {symbol} in the last 24 hours")
-    first, last = rows[0], rows[-1]
-    change = last.close - first.open
+    return _ticker(symbol, stats[symbol])
+
+
+async def _day_stats(store: Backend, symbols: Sequence[str]) -> dict[str, DayStats]:
+    end_ms = Timeframe.M1.floor(to_ms(datetime.now(UTC))) + Timeframe.M1.ms
+    return await store.day_stats(symbols, end_ms - Timeframe.D1.ms, end_ms)
+
+
+def _ticker(symbol: str, day: DayStats) -> TickerResponse:
+    change = day.last - day.open
     return TickerResponse(
         symbol=symbol,
-        time=last.time,
-        last=last.close,
+        time=day.time,
+        last=day.last,
         change=change,
-        change_percent=Decimal(format(change / first.open * 100, ".4f")),
-        high=max(c.high for c in rows),
-        low=min(c.low for c in rows),
-        volume=sum((c.volume for c in rows), Decimal(0)),
-        quote_volume=sum((c.quote_volume for c in rows), Decimal(0)),
+        change_percent=Decimal(format(change / day.open * 100, ".4f")),
+        high=day.high,
+        low=day.low,
+        volume=day.volume,
+        quote_volume=day.quote_volume,
     )
 
 

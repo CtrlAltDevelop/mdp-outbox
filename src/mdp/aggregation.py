@@ -265,10 +265,12 @@ class AggregationService:
             await tx.lock_symbols(list({c.symbol for c in higher}))
         await tx.upsert_candles(candles)
         candles = await self._include_repairs(tx, candles)
-        for symbol in touched | {c.symbol for c in candles}:
-            state = self._aggregator.export_state(symbol)
-            if state is not None:
-                await tx.save_state(symbol, state)
+        states = {
+            symbol: state
+            for symbol in touched | {c.symbol for c in candles}
+            if (state := self._aggregator.export_state(symbol)) is not None
+        }
+        await tx.save_states(states)
         return list(candles)
 
     async def _include_repairs(

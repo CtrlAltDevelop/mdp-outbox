@@ -6,7 +6,7 @@ round trip per batch whatever its size, rather than one per row.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from importlib.resources import files
 from typing import Any
@@ -17,6 +17,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from mdp.schema import Candle, Trade
+from mdp.storage import DayStats
 from mdp.timeframes import BASE_TIMEFRAME, Timeframe, from_ms, to_ms
 
 _INSERT_TRADES = """
@@ -48,9 +49,18 @@ ON CONFLICT (symbol, tf, bucket) DO UPDATE SET
 WHERE NOT candles.closed OR EXCLUDED.closed
 """
 
-_SAVE_STATE = """
-INSERT INTO aggregator_state (symbol, state) VALUES (%s, %s)
+_SAVE_STATES = """
+INSERT INTO aggregator_state (symbol, state)
+SELECT * FROM unnest(%s::text[], %s::jsonb[])
 ON CONFLICT (symbol) DO UPDATE SET state = EXCLUDED.state, updated_at = now()
+"""
+
+_DAY_STATS = """
+SELECT symbol, max(bucket), first(open, bucket), last(close, bucket), max(high), min(low),
+       sum(volume), sum(quote_volume)
+FROM candles
+WHERE symbol = ANY(%s) AND tf = '1m' AND bucket >= %s AND bucket < %s
+GROUP BY symbol
 """
 
 _SELECT_LOGGED = """
@@ -198,8 +208,12 @@ class _TimescaleTransaction:
             ),
         )
 
-    async def save_state(self, symbol: str, state: dict[str, Any]) -> None:
-        await self._conn.execute(_SAVE_STATE, (symbol, Jsonb(state)))
+    async def save_states(self, states: Mapping[str, dict[str, Any]]) -> None:
+        if not states:
+            return
+        # In symbol order, so two writers lock the rows in the same order.
+        symbols = sorted(states)
+        await self._conn.execute(_SAVE_STATES, (symbols, [Jsonb(states[s]) for s in symbols]))
 
 
 def _candle(row: tuple[Any, ...]) -> Candle:
@@ -251,6 +265,15 @@ class TimescaleStore:
                 _SELECT_CANDLES, (symbol, tf.value, from_ms(start_ms), from_ms(end_ms), limit)
             )
             return [_candle(row) for row in await cur.fetchall()]
+
+    async def day_stats(
+        self, symbols: Sequence[str], start_ms: int, end_ms: int
+    ) -> dict[str, DayStats]:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                _DAY_STATS, (list(symbols), from_ms(start_ms), from_ms(end_ms))
+            )
+            return {row[0]: DayStats(to_ms(row[1]), *row[2:]) for row in await cur.fetchall()}
 
     async def latest_candle(
         self, symbol: str, tf: Timeframe, before_ms: int | None = None

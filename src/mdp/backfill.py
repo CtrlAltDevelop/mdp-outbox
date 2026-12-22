@@ -281,7 +281,7 @@ class Backfiller:
         if start >= end:
             return 0
         candles = await self._source.klines(symbol, start, end)
-        await self._write(symbol, candles, start, settled)
+        await self._write(symbol, candles, start, end, settled)
         log.info("backfilled %d minutes of %s from %s", len(candles), symbol, self._source.name)
         return len(candles)
 
@@ -295,7 +295,7 @@ class Backfiller:
         fetched: list[Candle] = []
         for start, end in contiguous(missing):
             fetched.extend(await self._source.klines(symbol, start, end))
-        await self._write(symbol, fetched, missing[0], settled)
+        await self._write(symbol, fetched, missing[0], missing[-1] + M1, settled)
         GAP_REPAIRED.labels(symbol).inc(len(fetched))
         log.info(
             "%s: %d minutes missing since %s, %d recovered from %s",
@@ -307,7 +307,9 @@ class Backfiller:
         )
         return RepairReport(symbol, len(missing), len(fetched))
 
-    async def _write(self, symbol: str, candles: list[Candle], start_ms: int, settled: int) -> None:
+    async def _write(
+        self, symbol: str, candles: list[Candle], start_ms: int, end_ms: int, settled: int
+    ) -> None:
         if candles:
             async with self._store.transaction() as tx:
                 await tx.lock_symbols([symbol])  # not while the aggregator closes a bucket
@@ -315,7 +317,8 @@ class Backfiller:
         # Read again: the watermark may have closed a bucket while we were fetching.
         settled = max(settled, await self.settled_before(symbol))
         for tf in TIMEFRAMES[1:]:
-            await self._store.rollup(symbol, tf, start_ms, settled)
+            covering = tf.floor(end_ms + tf.ms - 1)  # the last bucket the range reaches
+            await self._store.rollup(symbol, tf, start_ms, min(covering, settled))
 
 
 async def repair_forever(

@@ -86,7 +86,7 @@ async def test_migrate_rolls_up_existing_history_once(timescale: TimescaleStore)
     watermark = to_ms(at(250))  # 14:10: the 08:00 and 12:00 4h buckets are 08-12, 12-16
     async with timescale.transaction() as tx:
         await tx.upsert_candles([candle(m, trades=1) for m in (7, 8, 20, 119, 130, 245, 249)])
-        await tx.save_state("BTC-USDT", {"watermark": watermark, "open": []})
+        await tx.save_states({"BTC-USDT": {"watermark": watermark, "open": []}})
     async with await psycopg.AsyncConnection.connect(DATABASE_URL, autocommit=True) as conn:
         await conn.execute("DELETE FROM schema_migrations")
 

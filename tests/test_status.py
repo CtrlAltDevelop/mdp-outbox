@@ -25,7 +25,7 @@ async def add(redis: aioredis.Redis, reason: RejectReason, payload: str, detail:
 async def test_status_reports_each_symbol(redis: aioredis.Redis, store: Store) -> None:
     async with store.transaction() as tx:
         await tx.upsert_candles([candle(m) for m in (0, 1, 4, 6)])
-        await tx.save_state("BTC-USDT", {"watermark": to_ms(at(8)), "open": []})
+        await tx.save_states({"BTC-USDT": {"watermark": to_ms(at(8)), "open": []}})
     stream = trades_stream("BTC-USDT")
     await redis.xgroup_create(stream, "aggregator", id="0", mkstream=True)
     for i in range(3):

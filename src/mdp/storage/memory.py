@@ -8,11 +8,12 @@ can crash the aggregator mid-batch and see exactly what a real rollback leaves.
 from __future__ import annotations
 
 import copy
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
 from mdp.schema import Candle, Trade, roll_up
+from mdp.storage import DayStats
 from mdp.timeframes import BASE_TIMEFRAME, Timeframe
 
 type CandleKey = tuple[str, Timeframe, int]
@@ -59,8 +60,8 @@ class _MemoryTransaction:
                 continue
             self.candles[candle.key] = candle
 
-    async def save_state(self, symbol: str, state: dict[str, Any]) -> None:
-        self.states[symbol] = copy.deepcopy(state)
+    async def save_states(self, states: Mapping[str, dict[str, Any]]) -> None:
+        self.states.update(copy.deepcopy(dict(states)))
 
 
 class MemoryStore:
@@ -88,6 +89,27 @@ class MemoryStore:
             key=lambda c: c.time,
         )
         return [c for c in rows if start_ms <= c.time < end_ms][:limit]
+
+    async def day_stats(
+        self, symbols: Sequence[str], start_ms: int, end_ms: int
+    ) -> dict[str, DayStats]:
+        out: dict[str, DayStats] = {}
+        for symbol in symbols:
+            rows = await self.get_candles(
+                symbol, BASE_TIMEFRAME, start_ms, end_ms, len(self.candles)
+            )
+            if rows:
+                day = roll_up(BASE_TIMEFRAME, rows)
+                out[symbol] = DayStats(
+                    rows[-1].time,
+                    day.open,
+                    day.close,
+                    day.high,
+                    day.low,
+                    day.volume,
+                    day.quote_volume,
+                )
+        return out
 
     async def latest_candle(
         self, symbol: str, tf: Timeframe, before_ms: int | None = None
