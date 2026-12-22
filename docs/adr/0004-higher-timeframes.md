@@ -5,7 +5,7 @@
 
 ## Context
 
-The pipeline serves 1m, 5m, 15m, 1h, 4h and 1d candles (15m and 4h were
+The pipeline serves 1m, 5m, 15m, 30m, 1h, 2h, 4h and 1d candles (15m and 4h were
 added later; `mdp migrate` rolled existing history up into them once). They can be built three ways:
 
 1. from the raw trades, each timeframe on its own, in the stream;
