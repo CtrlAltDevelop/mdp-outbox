@@ -10,6 +10,7 @@ they would only be refused again. ``mdp backfill`` is how history is corrected.
 
 from __future__ import annotations
 
+import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import cast
@@ -19,7 +20,7 @@ from pydantic import ValidationError
 
 from mdp.normalizer import Normalizer, RejectReason, SourceEvent
 from mdp.schema import Trade
-from mdp.sources import binance, coinbase, engine, kraken
+from mdp.sources import binance, bybit, coinbase, engine, kraken
 from mdp.streams import DLQ_STREAM, encode_trade, trades_stream
 
 _PAGE = 500
@@ -87,7 +88,39 @@ async def entries(
     return found
 
 
-def decode(
+async def purge(
+    redis: aioredis.Redis,
+    *,
+    reason: RejectReason | None = None,
+    older_than_ms: int | None = None,
+    now_ms: int | None = None,
+) -> int:
+    """Delete entries of a reason, older than an age, or both; return how many.
+
+    Age is taken from the entry's stream id: when it was dead-lettered.
+    """
+    if reason is None and older_than_ms is None:
+        raise ValueError("purge needs a reason or an age")
+    if older_than_ms is not None and older_than_ms <= 0:
+        raise ValueError("the age must be positive")
+    now = time.time_ns() // 1_000_000 if now_ms is None else now_ms
+    cutoff = None if older_than_ms is None else now - older_than_ms
+    doomed: list[str] = []
+    removed = 0
+    async for entry in scan(redis):
+        if cutoff is not None and int(entry.id.split("-")[0]) >= cutoff:
+            break  # ids ascend: everything after is newer
+        if reason is None or entry.reason == reason.value:
+            doomed.append(entry.id)
+        if len(doomed) >= _PAGE:
+            removed += await redis.xdel(DLQ_STREAM, *doomed)
+            doomed = []
+    if doomed:
+        removed += await redis.xdel(DLQ_STREAM, *doomed)
+    return removed
+
+
+def decode(  # noqa: PLR0911 - one return per source
     source: str, payload: str, symbols: Sequence[str], fmt: engine.EngineFormat
 ) -> list[SourceEvent]:
     """Read a dead-lettered payload again: a normalized trade, or the source's raw frame."""
@@ -98,6 +131,8 @@ def decode(
     match source:
         case "binance":
             return binance.parse_message(payload, {binance.venue_symbol(s): s for s in symbols})
+        case "bybit":
+            return bybit.parse_message(payload, {bybit.venue_symbol(s): s for s in symbols})
         case "kraken":
             return kraken.parse_message(payload, {kraken.venue_symbol(s): s for s in symbols})
         case "coinbase":

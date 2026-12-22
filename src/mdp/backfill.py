@@ -200,6 +200,68 @@ class CoinbaseKlines:
         return out
 
 
+class BybitKlines:
+    """``GET /v5/market/kline`` (spot): up to 1000 minutes per request."""
+
+    PAGE = 1_000
+
+    def __init__(self, http: httpx.AsyncClient, base_url: str = "https://api.bybit.com") -> None:
+        self._http = http
+        self._base = base_url
+
+    @property
+    def name(self) -> str:
+        return "bybit"
+
+    async def klines(self, symbol: str, start_ms: int, end_ms: int) -> list[Candle]:
+        out: list[Candle] = []
+        for cursor in range(start_ms, end_ms, self.PAGE * M1):
+            stop = min(end_ms, cursor + self.PAGE * M1)
+            response = await self._http.get(
+                f"{self._base}/v5/market/kline",
+                params={
+                    "category": "spot",
+                    "symbol": symbol.replace("-", ""),
+                    "interval": "1",
+                    "start": cursor,
+                    "end": stop - 1,
+                    "limit": self.PAGE,
+                },
+            )
+            response.raise_for_status()
+            body = response.json()
+            if body.get("retCode") != 0:
+                raise RuntimeError(f"bybit: {body.get('retCode')} {body.get('retMsg')}")
+            out.extend(parse_bybit_klines(symbol, body["result"]["list"], cursor, stop))
+        return out
+
+
+def parse_bybit_klines(
+    symbol: str, rows: list[list[str]], start_ms: int, end_ms: int
+) -> list[Candle]:
+    """``[start, open, high, low, close, volume, turnover]``, newest first on the wire.
+
+    Bybit publishes no trade count (stored as 0) and no taker side.
+    """
+    return [
+        Candle(
+            symbol=symbol,
+            tf=BASE_TIMEFRAME,
+            time=int(t),
+            open=Decimal(o),
+            high=Decimal(h),
+            low=Decimal(lo),
+            close=Decimal(c),
+            volume=Decimal(volume),
+            quote_volume=Decimal(turnover),
+            trades=0,
+            closed=True,
+        )
+        for t, o, h, lo, c, volume, turnover in sorted(rows, key=lambda row: int(row[0]))
+        if start_ms <= int(t) < end_ms
+    ]
+
+
 def parse_coinbase_candles(
     symbol: str, rows: list[list[Any]], start_ms: int, end_ms: int
 ) -> list[Candle]:

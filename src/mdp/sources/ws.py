@@ -18,10 +18,11 @@ not return together and knock the server over again.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import random
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -67,6 +68,8 @@ class WebSocketFeed:
         *,
         subscribe: Sequence[str] = (),
         stale_after_s: float = 30.0,
+        heartbeat: str | None = None,
+        heartbeat_every_s: float = 20.0,
         backoff: Backoff = _DEFAULT_BACKOFF,
         connector: Connector = default_connector,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -75,6 +78,8 @@ class WebSocketFeed:
         self.url = url
         self._subscribe = list(subscribe)
         self._stale_after = stale_after_s
+        self._heartbeat = heartbeat
+        self._heartbeat_every = heartbeat_every_s
         self._backoff = backoff
         self._connector = connector
         self._sleep = sleep
@@ -88,12 +93,13 @@ class WebSocketFeed:
                 async with self._connector(self.url) as ws:
                     for message in self._subscribe:
                         await ws.send(message)
-                    while True:
-                        raw = await asyncio.wait_for(ws.recv(), timeout=self._stale_after)
-                        attempt = 0  # a frame arrived: the connection is healthy again
-                        if isinstance(raw, bytes):  # bad bytes must not end the feed
-                            raw = raw.decode(errors="backslashreplace")
-                        yield raw
+                    async with self._beating(ws):
+                        while True:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=self._stale_after)
+                            attempt = 0  # a frame arrived: the connection is healthy again
+                            if isinstance(raw, bytes):  # bad bytes must not end the feed
+                                raw = raw.decode(errors="backslashreplace")
+                            yield raw
             except TimeoutError:
                 log.warning("%s silent for %.0fs, reconnecting", self.url, self._stale_after)
             except (OSError, InvalidHandshake, WebSocketException) as exc:
@@ -102,3 +108,23 @@ class WebSocketFeed:
             attempt += 1
             SOURCE_RECONNECTS.labels(self.url).inc()
             await self._sleep(delay)
+
+    @asynccontextmanager
+    async def _beating(self, ws: Socket) -> AsyncIterator[None]:
+        """Send the venue's ping for as long as the connection is in use."""
+        if self._heartbeat is None:
+            yield
+            return
+
+        async def beat(message: str) -> None:
+            with contextlib.suppress(OSError, WebSocketException):  # `recv` sees it too
+                while True:
+                    await asyncio.sleep(self._heartbeat_every)
+                    await ws.send(message)
+
+        task = asyncio.create_task(beat(self._heartbeat))
+        try:
+            yield
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
