@@ -7,6 +7,8 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+- Search engines: canonical URL on the published web page.
+
 ## [0.4.0] - 2026-12-22
 
 **Breaking:** two new timeframes, `vwap` in the candle payload, `next_cursor` in
