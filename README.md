@@ -55,7 +55,7 @@ flowchart LR
     NO -->|refused| DLQ[("Redis stream<br/>mdp:dlq")]
     TS -->|XREADGROUP| AG
     subgraph aggregate[mdp aggregate]
-        AG[Aggregator<br/>watermark, 6 timeframes]
+        AG[Aggregator<br/>watermark, 8 timeframes]
     end
     AG -->|late| DLQ
     AG -->|"one transaction:<br/>trade log + candles + checkpoint"| DB[(TimescaleDB)]

@@ -8,6 +8,8 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 ## [Unreleased]
 
 - Search engines: canonical URL on the published web page.
+- Web page: clearer layout on phones and desktop, and the 3D scene no longer runs behind the text.
+- Web page and README: the timeframe count now says eight, matching the code.
 
 ## [0.4.0] - 2026-12-22
 
