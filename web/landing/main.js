@@ -124,15 +124,33 @@ scene.add(particles);
 
 /* ---------- Resize ---------- */
 
+const STACKED_WIDTH = 960; // same breakpoint as the hero in style.css
+const FADED = 0.1; // candle opacity behind the sections
+const hero = document.querySelector(".hero");
+
+// Moves the field out from behind the hero text: to the right of it on wide
+// screens, to the foot of the screen on narrow ones, where the copy is full width.
 function handleResize() {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const stacked = w <= STACKED_WIDTH;
+  camera.aspect = w / h;
+  camera.setViewOffset(w, h, stacked ? 0 : -w * 0.24, stacked ? -h * 0.3 : -h * 0.06, w, h);
+  renderer.setSize(w, h);
+  fadeScene();
   if (prefersReducedMotion) {
     renderStaticFrame();
   }
 }
 window.addEventListener("resize", handleResize);
+
+function fadeScene() {
+  // Sooner on narrow screens, where the next section scrolls straight over the candles.
+  const fadeOver = hero.offsetHeight * (window.innerWidth <= STACKED_WIDTH ? 0.3 : 0.6);
+  const gone = Math.min(1, window.scrollY / fadeOver);
+  canvas.style.setProperty("--scene-fade", String(1 - gone * (1 - FADED)));
+}
+window.addEventListener("scroll", fadeScene, { passive: true });
 
 /* ---------- Animation loop ---------- */
 
@@ -182,8 +200,7 @@ function animate() {
   requestAnimationFrame(animate);
 }
 
-if (prefersReducedMotion) {
-  renderStaticFrame();
-} else {
+handleResize();
+if (!prefersReducedMotion) {
   animate();
 }

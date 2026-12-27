@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="canonical" href="https://ctrlaltdev.me/mdp-outbox/">
   <title>Market Data Pipeline — real-time OHLCV, event-time correct</title>
   <meta name="description" content="Ingest exchange trades, aggregate them into watermarked OHLCV candles, and serve them over REST and WebSocket. Built on asyncio, Redis Streams, TimescaleDB and FastAPI." />
   <link rel="stylesheet" href="style.css" />
@@ -15,14 +16,15 @@
   </script>
 </head>
 <body>
-  <canvas id="scene"></canvas>
+  <canvas id="scene" aria-hidden="true"></canvas>
 
   <header class="nav">
     <div class="nav-brand">
       <span class="dot"></span>
       mdp-outbox
     </div>
-    <nav class="nav-links">
+    <button class="menu-btn" id="menu-btn" type="button" aria-expanded="false" aria-controls="nav-links">Menu</button>
+    <nav class="nav-links" id="nav-links" aria-label="Main navigation">
       <a href="#how-it-works">How it works</a>
       <a href="#features">Features</a>
       <a href="#api">API</a>
@@ -34,11 +36,11 @@
   <main>
     <section class="hero">
       <div class="hero-copy">
-        <p class="eyebrow">Binance · Kraken · Coinbase · any matching engine</p>
-        <h1>Trades in. Correct candles out.</h1>
+        <p class="eyebrow">Binance · Kraken · Coinbase · <span>any matching engine</span></p>
+        <h1><span>Trades in.</span> <span>Correct candles out.</span></h1>
         <p class="lead">
           mdp-outbox ingests exchange trades, aggregates them into event-time
-          OHLCV candles across six timeframes, and serves them live over REST
+          OHLCV candles across eight timeframes, and serves them live over REST
           and WebSocket — with exactly-once semantics on top of at-least-once
           delivery.
         </p>
@@ -47,7 +49,7 @@
           <a class="btn btn-ghost" href="https://github.com/CtrlAltDevelop/mdp-outbox" target="_blank" rel="noopener">View source</a>
         </div>
         <dl class="stat-row">
-          <div><dt>4</dt><dd>timeframes, live &amp; historical</dd></div>
+          <div><dt>8</dt><dd>timeframes, live &amp; historical</dd></div>
           <div><dt>0</dt><dd>candles lost on restart</dd></div>
           <div><dt>1</dt><dd>transaction per batch commit</dd></div>
         </dl>
@@ -69,7 +71,7 @@
         <div class="pipe-arrow">→</div>
         <div class="pipe-step">
           <h3>Aggregator</h3>
-          <p>Watermark and allowed lateness turn shuffled, duplicated delivery into the same 1m/5m/15m/30m/1h/2h/4h/1d candles as strictly in-order trades.</p>
+          <p>Watermark and allowed lateness turn shuffled, duplicated delivery into the same 1m/5m/<wbr>15m/30m/<wbr>1h/2h/<wbr>4h/1d candles as strictly in-order trades.</p>
         </div>
         <div class="pipe-arrow">→</div>
         <div class="pipe-step">
@@ -210,12 +212,12 @@
       <h2>Quick start</h2>
       <p>Spins up Redis, TimescaleDB, Prometheus, Grafana, a one-shot schema migration and all three pipeline processes, fed by a deterministic synthetic source for BTC-USDT and ETH-USDT.</p>
       <pre><code>docker compose up --build</code></pre>
-      <div class="quickstart-links">
+      <dl class="quickstart-links">
         <div><dt>REST</dt><dd><code>localhost:8000/v1/candles?symbol=BTC-USDT&amp;tf=1m</code></dd></div>
         <div><dt>WebSocket</dt><dd><code>ws://localhost:8000/v1/ws</code></dd></div>
         <div><dt>API docs</dt><dd><code>localhost:8000/docs</code></dd></div>
         <div><dt>Grafana</dt><dd><code>localhost:3000</code></dd></div>
-      </div>
+      </dl>
       <p class="api-note">
         To follow a real exchange instead, copy <code>.env.example</code> to
         <code>.env</code>, set <code>MDP_SOURCE</code> and
@@ -239,6 +241,19 @@
     <span class="footer-license">BSD-3-Clause licensed</span>
   </footer>
 
+  <script>
+    // Phone menu: closes on a link, on Escape and on the button itself.
+    const navLinks = document.getElementById("nav-links"), menuBtn = document.getElementById("menu-btn");
+    function setMenu(open) {
+      navLinks.classList.toggle("open", open);
+      menuBtn.setAttribute("aria-expanded", String(open));
+    }
+    menuBtn.addEventListener("click", () => setMenu(!navLinks.classList.contains("open")));
+    navLinks.addEventListener("click", (e) => { if (e.target.closest("a")) setMenu(false); });
+    addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && navLinks.classList.contains("open")) { setMenu(false); menuBtn.focus(); }
+    });
+  </script>
   <script type="module" src="main.js"></script>
 </body>
 </html>

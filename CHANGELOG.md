@@ -7,6 +7,12 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-27
+
+- Search engines: canonical URL on the published web page.
+- Web page: clearer layout on phones and desktop, and the 3D scene no longer runs behind the text.
+- Web page and README: the timeframe count now says eight, matching the code.
+
 ## [0.4.0] - 2026-12-22
 
 **Breaking:** two new timeframes, `vwap` in the candle payload, `next_cursor` in
@@ -191,7 +197,8 @@ any `MDP_*` setting.
   whole pipeline on the synthetic source.
 - Benchmarks for aggregator throughput, end-to-end latency and storage.
 
-[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.2...v0.2.3
