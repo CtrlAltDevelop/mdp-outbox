@@ -21,7 +21,7 @@ services before opening a pull request that touches storage or streams.
 make check      # ruff check, ruff format --check, mypy --strict, pytest
 ```
 
-CI runs the same checks on every push, and a pull request that fails one will
+CI runs the same checks on pull requests to main, and a pull request that fails one will
 not be merged until it passes.
 
 If you changed dependencies, regenerate the file CI installs from:

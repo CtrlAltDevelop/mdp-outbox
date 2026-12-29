@@ -1,12 +1,10 @@
-# Runs the tests on a pull request into main and on every push to main.
+# Runs the tests on pull requests into main only.
 # The job lives once in CtrlAltDevelop/ci-workflows (python-test.yml).
 
 name: CI
 
 on:
   pull_request:
-    branches: [main]
-  push:
     branches: [main]
 
 concurrency:
