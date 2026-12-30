@@ -30,6 +30,7 @@ log = logging.getLogger(__name__)
 GROUP = "webhook"
 _CONSUMER = "webhook-1"
 _LONGEST_WAIT_S = 60.0
+_BLOCK_MS = 1_000  # well under redis-py's 5 s socket timeout, which would end a quiet wait
 
 
 def sign(secret: str, timestamp: str, body: bytes) -> str:
@@ -69,7 +70,7 @@ class WebhookService:
     async def run(self) -> None:
         await self.start()
         while True:
-            await self.poll(block_ms=5_000)
+            await self.poll(_BLOCK_MS)
 
     async def poll(self, block_ms: int | None = None) -> int:
         """Deliver one batch; return how many entries it held."""

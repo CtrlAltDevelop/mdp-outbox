@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
 from typing import Any
@@ -18,6 +19,7 @@ from mdp.storage import Store
 from mdp.streams import CANDLES_STREAM, encode_trade, trades_stream
 from mdp.timeframes import Timeframe
 from mdp.webhook import WebhookService, sign
+from tests.conftest import REDIS_URL
 from tests.helpers import at, trade
 from tests.test_store import candle
 
@@ -152,6 +154,24 @@ async def test_what_a_dead_process_was_sending_is_sent_again(redis: aioredis.Red
     assert len(got) == 1
     assert "X-MDP-Signature" not in got[0].headers
     assert await pending(redis) == 0
+
+
+@pytest.mark.skipif(not REDIS_URL, reason="fakeredis has no socket to time out")
+async def test_a_quiet_stream_is_waited_out(redis: aioredis.Redis) -> None:
+    got = asyncio.Event()
+
+    def accepts(_: httpx.Request) -> httpx.Response:
+        got.set()
+        return httpx.Response(200)
+
+    async with aioredis.Redis.from_url(REDIS_URL, socket_timeout=2) as impatient:
+        task = asyncio.create_task(webhook(impatient, accepts).run())
+        await asyncio.sleep(2.5)
+        assert not task.done()
+        await emit(redis, candle(0))
+        async with asyncio.timeout(3):
+            await got.wait()
+        task.cancel()
 
 
 @pytest.mark.parametrize(
