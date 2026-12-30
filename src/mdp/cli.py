@@ -142,7 +142,8 @@ async def show_status(settings: Settings, *, as_json: bool) -> None:
 def uvicorn_log_level(settings: Settings) -> str:
     """Below ``info`` uvicorn logs headers and frames, which carry the API key."""
     level = settings.log_level.lower()
-    if settings.api_key.get_secret_value() and level in ("debug", "trace"):
+    keyed = settings.api_key.get_secret_value() or settings.api_keys
+    if keyed and level in ("debug", "trace"):
         return "info"
     return level
 
@@ -162,10 +163,20 @@ async def api(settings: Settings) -> None:
         resources,
         settings.symbols,
         api_key=settings.api_key.get_secret_value(),
+        api_keys={name: key.get_secret_value() for name, key in settings.api_keys.items()},
         cors_origins=settings.cors_origins,
+        rate_limit=settings.rate_limit,
+        gzip=settings.gzip,
+        ws_origins=settings.ws_origins,
+        ws_max_clients=settings.ws_max_clients,
+        ws_max_channels=settings.ws_max_channels,
+        ws_queue_size=settings.ws_queue_size,
     )
     config = uvicorn.Config(
-        app, host=settings.api_host, port=settings.api_port, log_level=uvicorn_log_level(settings)
+        app,
+        host=settings.api_host,
+        port=settings.api_port,
+        log_level=uvicorn_log_level(settings),
     )
     await uvicorn.Server(config).serve()
 
@@ -305,12 +316,15 @@ def _on_terminate(stop: Callable[[], object]) -> None:
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop)
 
 
-async def run_until_terminated(work: Coroutine[Any, Any, None]) -> None:
+async def run_until_terminated(work: Coroutine[Any, Any, None], *, handled: bool = False) -> None:
     """Run a command; SIGTERM ends it in order, closing its connections.
 
     As a container's first process, one without a handler would ignore the signal
-    and be killed when the grace period runs out.
+    and be killed when the grace period runs out. Uvicorn has its own (``handled``).
     """
+    if handled:
+        await work
+        return
     task = asyncio.ensure_future(work)
     _on_terminate(task.cancel)
     try:
@@ -335,7 +349,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     # psycopg's async driver needs a selector loop; it is the default outside Windows.
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(run_until_terminated(command(args, settings)), loop_factory=loop_factory)
+        work = run_until_terminated(command(args, settings), handled=args.command == "api")
+        asyncio.run(work, loop_factory=loop_factory)
 
 
 if __name__ == "__main__":

@@ -10,11 +10,18 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from mdp.schema import SYMBOL_PATTERN
 
+_KEY_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
 type SourceName = Literal["synthetic", "binance", "kraken", "coinbase", "bybit", "engine"]
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="MDP_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_prefix="MDP_",
+        env_file=".env",
+        extra="ignore",
+        hide_input_in_errors=True,  # a startup error must not log a key
+    )
 
     redis_url: str = "redis://localhost:6379/0"
     database_url: str = "postgresql://mdp:mdp@localhost:5432/mdp"
@@ -51,13 +58,43 @@ class Settings(BaseSettings):
     api_key: SecretStr = Field(
         default=SecretStr(""), description="require this key on /v1; empty turns it off"
     )
+    api_keys: Annotated[dict[str, SecretStr], NoDecode] = Field(
+        default_factory=dict, description="more keys, as name:key,name:key"
+    )
+    rate_limit: int = Field(
+        default=0, ge=0, description="REST requests a minute per key, or per address without keys"
+    )
+    gzip: bool = Field(default=False, description="compress REST answers for clients that ask")
     metrics_port: int = 9100
 
     cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=list, description="browser origins allowed to call REST; empty is off"
     )
 
-    @field_validator("cors_origins", mode="before")
+    ws_origins: Annotated[list[str], NoDecode] = Field(
+        default_factory=list, description="browser origins allowed to open a WebSocket; empty: any"
+    )
+    ws_max_clients: int = Field(default=0, ge=0, description="live connections; 0 is no limit")
+    ws_max_channels: int = Field(default=50, ge=1, le=10_000, description="per connection")
+    ws_queue_size: int = Field(
+        default=256, ge=2, le=100_000, description="frames a client may be behind"
+    )
+
+    @field_validator("api_keys", mode="before")
+    @classmethod
+    def _split_keys(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        pairs = [part.strip().partition(":") for part in value.split(",") if part.strip()]
+        names = [name for name, _, _ in pairs]
+        # The value is not repeated in the message: it holds the keys.
+        if any(not _KEY_NAME.fullmatch(name) or not key for name, _, key in pairs):
+            raise ValueError("write keys as name:key,name:key; names are letters, digits, - and _")
+        if len(set(names)) < len(names) or "default" in names:
+            raise ValueError("key names must differ, and `default` is MDP_API_KEY")
+        return {name: key for name, _, key in pairs}
+
+    @field_validator("cors_origins", "ws_origins", mode="before")
     @classmethod
     def _split_origins(cls, value: object) -> object:
         if isinstance(value, str):

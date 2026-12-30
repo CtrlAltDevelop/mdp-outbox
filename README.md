@@ -205,10 +205,25 @@ accepted in the URL, so it stays out of access logs. `/healthz`, `/readyz`,
 `/metrics/` and `/docs` stay open. It is a shared secret, not TLS: without TLS
 in front, it travels in clear text.
 
+**Several keys.** `MDP_API_KEYS=web:key1,bot:key2` accepts more keys beside `MDP_API_KEY`.
+Requests are counted by name in `mdp_api_client_requests_total`, and a key can be replaced
+without touching the others: add the new one, move the client, remove the old one.
+
+**Rate limit (optional).** `MDP_RATE_LIMIT=600` allows each key, or each address when no key is
+set, that many REST requests a minute; more get a 429 with `Retry-After`. The count is in
+Redis, so all API processes share it, and nobody is limited while Redis is down. Behind a
+proxy, set uvicorn's `FORWARDED_ALLOW_IPS`, or every client has the proxy's address.
+
+**Live connections (optional).** `MDP_WS_MAX_CLIENTS` caps WebSockets and event streams per
+process. `MDP_WS_ORIGINS` lists the sites whose pages may open a WebSocket; clients that are not
+browsers send no origin and are not affected.
+
+**Compression (optional).** `MDP_GZIP=true` compresses REST answers for clients that accept it.
+
 **CORS (optional).** `MDP_CORS_ORIGINS` is a comma-separated list of browser
 origins allowed to call the REST API; empty, the default, sends no CORS headers.
-It does not restrict WebSockets, which browsers do not subject to CORS: use the
-API key for that.
+It does not restrict WebSockets, which browsers do not subject to CORS: use
+`MDP_WS_ORIGINS` or the API key for that.
 
 
 ### `GET /v1/candles`
@@ -340,10 +355,17 @@ can discover what to ask for.
 `new Datafeeds.UDFCompatibleDatafeed("http://localhost:8000/udf")`. It serves 1 minute to 1
 week. An API key applies here too, so with one set, a proxy must add the header.
 
+### `GET /v1/stream`
+
+`?channel=candles:BTC-USDT:1m&channel=trades:BTC-USDT`: the frames of the WebSocket below as
+server-sent events, for `curl -N`, serverless functions or an `EventSource`. Each starts with
+the current candle, and a comment every 15 seconds keeps proxies from closing it. It takes
+`closed_only` and `throttle_ms` too. An `EventSource` cannot send an API key.
+
 ### WebSocket `/v1/ws`
 
 Channels are named `candles:{symbol}:{tf}` or `trades:{symbol}`. A client may
-hold up to 50. A `trades:` frame's `data` is an array: the trades newly counted
+hold up to 50 (`MDP_WS_MAX_CHANNELS`). A `trades:` frame's `data` is an array: the trades newly counted
 in one batch. It has no snapshot and is at most once; use `GET /v1/trades` to
 catch up.
 
@@ -358,6 +380,25 @@ catch up.
 {"op": "error", "channel": "candles:DOGE-USDT:1m", "error": "unknown channel"}
 ```
 
+`*` stands for every symbol, and `channels` takes several at once: all of them or, if one is
+refused, none. The reply then lists them in `channels`.
+
+```jsonc
+{"op": "subscribe", "channels": ["candles:*:1m", "candles:BTC-USDT:1h"]}
+{"op": "subscriptions"} // {"op": "subscriptions", "channels": [...]}: what you hold
+{"op": "ping"}          // {"op": "pong", "time": 1790446152678}: server time in ms
+```
+
+Candle subscriptions take three options:
+
+| Option | |
+| --- | --- |
+| `"history": 200` | sends the newest closed candles first, in one frame `{"channel": ..., "history": [...]}`; at most 5000 over all channels of the request |
+| `"closed_only": true` | sends a candle only once it closes, and no current one on subscribing |
+| `"throttle_ms": 1000` | sends an open candle at most this often (100 to 60000), always the newest; a closing one is never delayed |
+
+Subscribing again to a channel changes its options.
+
 On subscribing, after the `subscribed` reply, the server sends the current
 candle (same frame as a live update) if the channel has one: an open one, or the
 one for the present bucket. It never follows a newer live update; when one gets
@@ -365,13 +406,14 @@ there first, the snapshot is skipped.
 
 The recommended client flow is to load history over REST, subscribe, then
 replace or append by `time`. A client that falls more than 256 frames behind
-is closed with code 1013, and should reconnect and reload.
+(`MDP_WS_QUEUE_SIZE`) is closed with code 1013, and should reconnect and reload.
 
 ### Health and metrics
 
 - `GET /healthz`: liveness, always `{"status": "ok"}` while the process runs.
 - `GET /readyz`: readiness, pinging Redis and the database; 503 if either fails.
-- `GET /metrics/`: Prometheus metrics for the API process. The ingest,
+- `GET /metrics/`: Prometheus metrics for the API process, with the count and time of
+  requests by route. The ingest,
   aggregate and repair workers serve theirs on `MDP_METRICS_PORT` (9100).
 
 ## Using it with `ohlcv_chart`

@@ -3,7 +3,7 @@
 Each service exposes the default registry: the API on its own ``/metrics``
 route, the ingest, aggregate and repair workers on a small HTTP server of
 their own. Names follow Prometheus conventions (``_total`` for counters, base
-units in the name). Labels are bounded — source, symbol, timeframe, reason —
+units in the name). Labels are bounded — source, symbol, timeframe, reason, route, key name —
 never a trade id or a client address.
 """
 
@@ -54,6 +54,20 @@ WS_CLIENTS = Gauge("mdp_ws_clients", "Connected WebSocket clients")
 WS_CHANNELS = Gauge("mdp_ws_channels", "Channels with at least one subscriber")
 WS_FRAMES = Counter("mdp_ws_frames_total", "Candle frames queued to WebSocket clients")
 WS_SLOW_DISCONNECTS = Counter("mdp_ws_slow_disconnects_total", "Clients cut off for falling behind")
+
+HTTP_REQUESTS = Counter(
+    "mdp_http_requests_total", "HTTP requests answered by the API", ["route", "status"]
+)
+HTTP_SECONDS = Histogram(
+    "mdp_http_request_seconds",
+    "Time to answer an HTTP request",
+    ["route"],
+    buckets=(0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0),
+)
+API_CLIENT_REQUESTS = Counter(
+    "mdp_api_client_requests_total", "Authorized requests, by the name of the key", ["client"]
+)
+RATE_LIMITED = Counter("mdp_rate_limited_total", "REST requests refused over the rate limit")
 
 GAP_MINUTES = Gauge(
     "mdp_gap_minutes", "Minutes with no candle found by the last repair run", ["symbol"]

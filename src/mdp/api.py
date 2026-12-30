@@ -9,10 +9,9 @@ that arrives as the next snapshot, so there is no gap to stitch.
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import logging
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Annotated, Any, Literal
 
@@ -24,25 +23,20 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
-    Security,
     WebSocket,
     WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, Response
-from fastapi.security import APIKeyHeader
 from prometheus_client import make_asgi_app
 from pydantic import BaseModel
 
-from mdp import __version__, analytics, market, udf
+from mdp import __version__, analytics, market, sse, udf
+from mdp.access import API_KEY_HEADER, Access, authorize
 from mdp.fill import fill_flat
-from mdp.hub import (
-    CHANNEL_PATTERN,
-    TRADE_CHANNEL_PATTERN,
-    CandleHub,
-    Client,
-    ClientTooSlowError,
-)
+from mdp.http_metrics import HttpMetrics
+from mdp.hub import CHANNEL_PATTERN, CandleHub, Client, ClientTooSlowError
 from mdp.params import (
     EARLIEST_MS,
     LATEST_MS,
@@ -53,6 +47,7 @@ from mdp.params import (
     parse_time,
 )
 from mdp.schema import Candle
+from mdp.subscriptions import RefusedError, Subscription, expand_all, parse_subscription
 from mdp.timeframes import Timeframe
 
 __all__ = ["Backend", "create_app", "parse_time"]
@@ -61,10 +56,8 @@ log = logging.getLogger(__name__)
 
 MAX_LIMIT = 5_000
 MAX_CHANNELS_PER_CLIENT = 50
-API_KEY_HEADER = "X-API-Key"
 AUTH_TIMEOUT_S = 10.0
 _UNAUTHORIZED = {"op": "error", "error": "unauthorized"}
-_api_key_header = APIKeyHeader(name=API_KEY_HEADER, auto_error=False)
 
 
 type Resources = Callable[[], AbstractAsyncContextManager[tuple[Backend, aioredis.Redis]]]
@@ -84,21 +77,6 @@ class FilledCandlesResponse(CandlesResponse):
 class SymbolsResponse(BaseModel):
     symbols: list[str]
     timeframes: list[Timeframe]
-
-
-def _matches(expected: str, given: object) -> bool:
-    """Constant-time comparison, so response times do not leak the key."""
-    if not isinstance(given, str):
-        return False
-    return hmac.compare_digest(given.encode(errors="surrogatepass"), expected.encode())
-
-
-def _require_key(
-    request: Request, given: Annotated[str | None, Security(_api_key_header)] = None
-) -> None:
-    expected: str = request.app.state.api_key
-    if expected and not _matches(expected, given):
-        raise HTTPException(401, "missing or wrong API key")
 
 
 _CSV_COLUMNS = (
@@ -163,12 +141,21 @@ def create_app(
     symbols: Sequence[str],
     *,
     api_key: str = "",
+    api_keys: Mapping[str, str] | None = None,
     cors_origins: Sequence[str] = (),
+    rate_limit: int = 0,
+    gzip: bool = False,
+    ws_origins: Sequence[str] = (),
+    ws_max_clients: int = 0,
+    ws_max_channels: int = MAX_CHANNELS_PER_CLIENT,
+    ws_queue_size: int = 256,
 ) -> FastAPI:
+    """``api_keys`` are more keys beside ``api_key``, by the name their use is counted under."""
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with resources() as (store, redis):
-            hub = CandleHub(redis, latest=store.latest_candle)
+            hub = CandleHub(redis, latest=store.latest_candle, client_queue_size=ws_queue_size)
             await hub.start()
             app.state.store, app.state.redis, app.state.hub = store, redis, hub
             try:
@@ -178,17 +165,26 @@ def create_app(
 
     app = FastAPI(title="Market Data Pipeline", version=__version__, lifespan=lifespan)
     app.state.symbols = frozenset(symbols)
+    app.state.access = Access(
+        keys={**({"default": api_key} if api_key else {}), **(api_keys or {})},
+        rate_limit=rate_limit,
+        ws_origins=frozenset(ws_origins),
+        ws_max_clients=ws_max_clients,
+    )
+    app.state.ws_max_channels = ws_max_channels
+    if gzip:
+        app.add_middleware(GZipMiddleware, minimum_size=1_000)
     if cors_origins:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=list(cors_origins),
             allow_methods=["GET"],
             allow_headers=[API_KEY_HEADER],
-            expose_headers=[NEXT_CURSOR_HEADER],
+            expose_headers=[NEXT_CURSOR_HEADER, "ETag", "Retry-After"],
         )
-    app.state.api_key = api_key
-    for data in (router, market.router, analytics.router, udf.router):
-        app.include_router(data, dependencies=[Depends(_require_key)])
+    app.add_middleware(HttpMetrics)
+    for data in (router, market.router, analytics.router, udf.router, sse.router):
+        app.include_router(data, dependencies=[Depends(authorize)])
     app.include_router(public)
     app.mount("/metrics", make_asgi_app())
     return app
@@ -319,39 +315,50 @@ async def ws(socket: WebSocket) -> None:
     With an API key set, send it as the ``X-API-Key`` header, or (browsers cannot
     set one) as a first message: ``{"op": "auth", "key": "..."}``.
     """
-    expected: str = socket.app.state.api_key
-    given = socket.headers.get(API_KEY_HEADER) if expected else None
-    if given is not None and not _matches(expected, given):
+    state = socket.app.state
+    access: Access = state.access
+    given = socket.headers.get(API_KEY_HEADER) if access.keys else None
+    # Only browsers send an origin.
+    origin = socket.headers.get("origin") if access.ws_origins else None
+    foreign = origin is not None and origin not in access.ws_origins
+    if foreign or (given is not None and access.client(given) is None):
         await socket.close(code=1008)  # before accept: the handshake gets a 403
         return
     await socket.accept()
-    if expected and given is None and not await _authenticate(socket, expected):
+    if access.keys and given is None and not await _authenticate(socket, access):
         return
-    hub: CandleHub = socket.app.state.hub
-    symbols: frozenset[str] = socket.app.state.symbols
+    hub: CandleHub = state.hub
+    if access.ws_max_clients and hub.clients >= access.ws_max_clients:
+        await socket.close(code=1013, reason="too many clients; try again later")
+        return
     client = hub.connect()
     writer = asyncio.create_task(_write(socket, client))
     try:
         while True:
-            reply = await _handle(hub, client, symbols, await _receive_text(socket))
+            request = await _receive_text(socket)
+            reply, wanted = await _handle(
+                hub, client, state.symbols, request, max_channels=state.ws_max_channels
+            )
             await socket.send_text(json.dumps(reply))
-            if reply["op"] == "subscribed":
-                await hub.send_snapshot(client, reply["channel"])
+            for channel in wanted.channels:
+                if wanted.history:
+                    client.offer(await _history(state.store, channel, wanted.history))
+                if not wanted.delivery.closed_only:
+                    await hub.send_snapshot(client, channel)
     except WebSocketDisconnect:
         pass
     finally:
         writer.cancel()
-        # The writer may already have died sending to a closed socket; whatever
-        # it ended with, the client must still leave the hub.
+        # Whatever the writer ended with, it is not waited for: the client must leave the hub.
+        await hub.leave(client)
         await asyncio.gather(writer, return_exceptions=True)
-        await hub.disconnect(client)
 
 
-async def _authenticate(socket: WebSocket, expected: str) -> bool:
+async def _authenticate(socket: WebSocket, access: Access) -> bool:
     """Wait for the ``auth`` message; anything else, or silence, closes the socket."""
     try:
         request = json.loads(await asyncio.wait_for(_receive_text(socket), AUTH_TIMEOUT_S))
-        authorized = request["op"] == "auth" and _matches(expected, request["key"])
+        authorized = request["op"] == "auth" and access.client(request["key"]) is not None
     except WebSocketDisconnect:
         return False
     except (TimeoutError, ValueError, KeyError, TypeError, RecursionError):
@@ -384,23 +391,55 @@ async def _write(socket: WebSocket, client: Client) -> None:
         await socket.close(code=1013, reason="too slow; reconnect and reload")
 
 
-async def _handle(hub: CandleHub, client: Client, known: frozenset[str], text: str) -> Any:
+async def _history(store: Backend, channel: str, count: int) -> str:
+    match = CHANNEL_PATTERN.fullmatch(channel)
+    assert match is not None  # `history` is refused for other channels
+    rows = await store.get_candles(
+        match["symbol"],
+        Timeframe(match["tf"]),
+        EARLIEST_MS,
+        LATEST_MS,
+        count,
+        closed_only=True,
+        newest_first=True,
+    )
+    candles = ",".join(candle.model_dump_json() for candle in reversed(rows))
+    return f'{{"channel":"{channel}","history":[{candles}]}}'
+
+
+async def _handle(
+    hub: CandleHub, client: Client, known: frozenset[str], text: str, *, max_channels: int
+) -> tuple[dict[str, Any], Subscription]:
+    """The reply, and what was just subscribed."""
+    nothing = Subscription(())
     try:
         request = json.loads(text)
-        op, channel = request["op"], request["channel"]
+        op = request["op"]
+        if op == "ping":
+            return {"op": "pong", "time": now_ms()}, nothing
+        if op == "subscriptions":
+            return {"op": "subscriptions", "channels": sorted(client.channels)}, nothing
+        one = "channels" not in request
+        asked = [request["channel"]] if one else list(request["channels"])
     except (ValueError, KeyError, TypeError, RecursionError):
-        return {"op": "error", "error": 'expected {"op": ..., "channel": ...}'}
-    match = None
-    if isinstance(channel, str):
-        match = CHANNEL_PATTERN.fullmatch(channel) or TRADE_CHANNEL_PATTERN.fullmatch(channel)
-    if match is None or match["symbol"] not in known:
-        return {"op": "error", "channel": channel, "error": "unknown channel"}
-    if op == "subscribe":
-        if channel not in client.channels and len(client.channels) >= MAX_CHANNELS_PER_CLIENT:
-            return {"op": "error", "channel": channel, "error": "too many subscriptions"}
-        await hub.subscribe(client, channel)
-        return {"op": "subscribed", "channel": channel}
-    if op == "unsubscribe":
-        await hub.unsubscribe(client, channel)
-        return {"op": "unsubscribed", "channel": channel}
-    return {"op": "error", "channel": channel, "error": f"unknown op {op!r}"}
+        return {"op": "error", "error": 'expected {"op": ..., "channel": ...}'}, nothing
+    subject = {"channel": asked[0]} if one else {"channels": asked}
+    try:
+        if op == "subscribe":
+            wanted = parse_subscription(request, asked, known)
+            if len(client.channels.union(wanted.channels)) > max_channels:
+                raise RefusedError("too many subscriptions")
+            for channel in wanted.channels:
+                await hub.subscribe(client, channel, wanted.delivery)
+        elif op == "unsubscribe":
+            wanted = Subscription(expand_all(asked, known))
+            for channel in wanted.channels:
+                await hub.unsubscribe(client, channel)
+        else:
+            expand_all(asked, known)
+            raise RefusedError(f"unknown op {op!r}")
+    except RefusedError as exc:
+        return {"op": "error", **subject, "error": str(exc)}, nothing
+    if not one or wanted.channels != tuple(asked):
+        subject = {"channels": list(wanted.channels)}
+    return {"op": f"{op}d", **subject}, wanted if op == "subscribe" else nothing

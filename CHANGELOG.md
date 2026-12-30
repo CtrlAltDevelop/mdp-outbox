@@ -21,6 +21,15 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
   the log with `from`, `to` and `cursor`.
 - `GET /v1/ticker` and `/v1/tickers`: `window`; `/v1/tickers`: `sort` and `limit`.
 - `/udf`: TradingView's data feed protocol.
+- `GET /v1/stream`: live channels as server-sent events.
+- WebSocket: `channels` and `*` to subscribe to many at once, `history`,
+  `closed_only` and `throttle_ms` options, and the ops `ping` and `subscriptions`.
+- `MDP_API_KEYS`: several named keys, counted by name.
+- `MDP_RATE_LIMIT`: REST requests a minute per key or address.
+- `MDP_WS_ORIGINS`, `MDP_WS_MAX_CLIENTS`, `MDP_WS_MAX_CHANNELS` and
+  `MDP_WS_QUEUE_SIZE`.
+- `MDP_GZIP`: compressed REST answers.
+- Metrics for HTTP requests by route and status.
 
 ### Changed
 
