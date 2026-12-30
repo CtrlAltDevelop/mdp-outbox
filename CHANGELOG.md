@@ -37,6 +37,16 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 - `MDP_MAX_PRICE_JUMP_PCT`: dead-letter bad prints with the reason `outlier`.
 - `repair` and `backfill` wait out rate limits and server errors
   (`MDP_REPAIR_RETRIES`).
+- `mdp export` and `mdp import`: candles and trades as CSV or JSON lines.
+- `mdp verify [--fix]`: compare the higher timeframes with their 1m candles.
+- `mdp check`: exit 1 if a symbol is behind, for cron and probes.
+- `mdp tail` and `mdp gaps`: live frames and missing minutes in the terminal.
+- `MDP_CANDLE_EVENTS`: closed candles on the Redis stream `mdp:candles`, at least
+  once.
+- `mdp webhook`: post them, signed, to `MDP_WEBHOOK_URL`.
+- `MDP_TRADE_RETENTION_DAYS` and `MDP_CANDLE_RETENTION_DAYS`, applied by
+  `mdp migrate`.
+- `MDP_LOG_FORMAT=json`.
 
 ### Changed
 
@@ -66,6 +76,8 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
   fails on Timescale's decompression limit.
 - A failed request during repair keeps the gaps already fetched, and one
   symbol's error page no longer stops the repair of the others.
+- `mdp repair --once` goes on after a symbol that fails, and then exits 1.
+- `mdp backfill` with a bad timestamp prints an error instead of a traceback.
 - `MDP_SYMBOLS` entries that are not `BASE-QUOTE` are refused at startup;
   before, every trade was dead-lettered. Repeated ones count once.
 - SIGTERM ends every process in order, and the ingester writes what it has read;

@@ -28,8 +28,8 @@ WebSocket. Built on asyncio, Redis Streams, TimescaleDB and FastAPI.
   log, snapshot upserts and a checkpoint, all committed in one transaction.
 - **Restart without loss**: consumer-group offsets, orphan claiming, and open
   candles rebuilt from the checkpoint in the database.
-- **Adapters** for Binance, Kraken, Coinbase, Bybit, OKX and Bitstamp public WebSockets (reconnect with backoff
-  and full jitter, heartbeat watchdog) and for any matching engine that
+- **Adapters** for Binance, Kraken, Coinbase, Bybit, OKX and Bitstamp public
+  WebSockets (reconnect with backoff and full jitter, heartbeat watchdog) and for any matching engine that
   publishes JSON over WebSocket or a Redis stream.
 - **Gap detection and repair** from the exchanges' REST klines.
 - **One Redis subscription per channel** fanned out in-process to any number of
@@ -521,14 +521,23 @@ The default format expects integer ticks and lots:
 `MDP_ENGINE_PRICE_SCALE` and `MDP_ENGINE_QTY_SCALE` give the implied decimal
 places. An engine that names things differently needs no code:
 `MDP_ENGINE_FIELDS=price=px,qty=sz,side=aggressor` (also `trade_id`, `symbol`, `ts`) and
-`MDP_ENGINE_TS_UNIT` (`s`, `ms`, `us`, `ns` or `iso`). Events of any other `type` (order accepted, order cancelled)
-are skipped, so the adapter can read the engine's whole event stream.
+`MDP_ENGINE_TS_UNIT` (`s`, `ms`, `us`, `ns` or `iso`). Events of any other `type`
+(order accepted, order cancelled) are skipped, so the adapter can read the engine's
+whole event stream.
 
 ## Operating it
 
 - **Status** at a glance: `mdp status` prints, per configured symbol, the last
   checkpointed watermark, stream lag and pending entries, missing minutes within
   `MDP_REPAIR_LOOKBACK_MINUTES`, and dead-letter counts by reason.
+- **Check** for cron and probes: `mdp check` exits 1 and says why if a symbol's
+  watermark is over 5 minutes behind (`--max-age`), over 10,000 stream entries are
+  unread (`--max-lag`), or, if given, over `--max-missing` minutes are missing.
+- **Watch** live frames: `mdp tail 'candles:*:1m' trades:BTC-USDT`.
+- **Gaps**: `mdp gaps [SYMBOL] [--from T] [--to T]` lists the missing ranges.
+- **Verify** that the higher timeframes follow from the stored minutes:
+  `mdp verify [SYMBOL] [--from T] [--to T]`, by default the last week. It exits 1 if
+  one differs; `--fix` rebuilds it.
 - **Dead letters** are in the `mdp:dlq` stream, each with a `reason`
   (`malformed`, `unknown_symbol`, `future`, `outlier`, `late`), `stage`, `source`,
   `detail` and the original `payload`:
@@ -544,7 +553,12 @@ are skipped, so the adapter can read the engine's whole event stream.
 - **Backfill** a range from the exchange, overwriting what is there:
   `mdp backfill BTC-USDT 2026-09-01T00:00:00Z 2026-09-02T00:00:00Z`.
 - **Repair once**: `mdp repair --once` prints, for each symbol, what was
-  missing and what was recovered.
+  missing and what was recovered, and exits 1 if a symbol failed.
+- **Retention**: trades are kept for 7 days and candles for good.
+  `MDP_TRADE_RETENTION_DAYS` and `MDP_CANDLE_RETENTION_DAYS` (all timeframes alike;
+  0 is for good) change that at the next `mdp migrate`; left unset, they change
+  nothing. Rows past the limit are deleted for good.
+- **Logs** as one JSON object a line: `MDP_LOG_FORMAT=json`.
 - **Scaling out**: run one aggregator per group of symbols, each with its own
   `MDP_SYMBOLS` and `MDP_CONSUMER`. A symbol must belong to exactly one
   (ADR 0003).
@@ -553,6 +567,49 @@ The Grafana dashboard covers ingest and aggregation throughput,
 trade-to-publish latency (p50 and p99), watermark delay, stream backlog,
 reconnects, dead letters by reason, duplicates, missing and repaired minutes,
 and WebSocket clients and frames.
+
+### Moving data in and out
+
+```bash
+mdp export candles BTC-USDT --tf 1h --from 2026-09-01 --to 2026-10-01 > candles.csv
+mdp export trades BTC-USDT --format ndjson > trades.ndjson   # the last day
+mdp import candles candles_1m.csv
+mdp import trades recorded.csv --symbol BTC-USDT
+```
+
+Files are CSV with a header, or JSON lines, with the field names of the
+[schema](#schema). Only closed candles are exported. `import candles` takes 1m candles;
+`import trades` makes them from a recording sorted by time, by the rules of the live
+path. Both replace the minutes they cover and rebuild the higher timeframes, so a
+minute the recording holds only a part of is replaced by that part. Minutes the
+aggregator has not closed yet are skipped. Imported trades do not enter the trade log.
+
+### Closed candles as events
+
+Pub/sub drops what nobody is listening to. With `MDP_CANDLE_EVENTS=true`, the aggregator
+also adds every candle it closes to the Redis stream `mdp:candles` (one field, `data`: the
+candle as JSON; the last 100,000 or so are kept). It queues them in the transaction that
+writes the candles, so a crash loses none; it can repeat some, which `symbol`, `tf` and
+`time` tell apart. Candles from `repair`, `backfill` and `import` are not events.
+
+`mdp webhook` (`docker compose --profile webhook up`) posts them to `MDP_WEBHOOK_URL` as
+`{"candles": [...]}`, in order, up to 100 at a time, and only those in
+`MDP_WEBHOOK_TIMEFRAMES` if it is set. Any answer but a 2xx is tried again after 1 s,
+then 2 s, up to a minute, and nothing later is sent before it. With `MDP_WEBHOOK_SECRET`
+set, `X-MDP-Signature` is `sha256=` and the hex HMAC-SHA256 of
+`{X-MDP-Timestamp}.{body}`; refuse old timestamps to stop replays. Run one.
+
+### Upgrading to 0.5
+
+1. Stop `ingest` and `aggregate`. The trades of an exchange's feed are not received
+   meanwhile; `mdp repair` fills those minutes.
+2. Run `mdp migrate` with the new version. It builds a unique index over the trade log,
+   which takes a while if there are many millions of trades, then drops the old primary
+   key.
+3. Start everything on the new version.
+
+Clients need no change. Going back to 0.4.1 works on the migrated database, without
+restoring anything; only its fix for two symbols sharing a trade number is lost.
 
 ## Performance
 
@@ -612,8 +669,8 @@ What the suite pins down:
   followed by a restart under a new consumer name, gives the same candles as
   an uninterrupted run. A restart in the middle of a minute closes that minute
   correctly.
-- Adapter contract tests replay frames recorded from the live Binance and
-  Kraken feeds and REST APIs, and from Coinbase's. Nothing in the suite touches the network.
+- Adapter contract tests replay frames recorded from the exchanges' live feeds
+  and REST APIs. Nothing in the suite touches the network.
 - The reconnect loop's backoff, resubscription and silence watchdog; the
   hub's shared subscriptions and slow-client cut-off; the REST and WebSocket
   APIs.
@@ -652,8 +709,8 @@ What the suite pins down:
   minutes. The synthetic and engine sources have no history to repair from.
 - **Pub/sub is fire-and-forget.** A WebSocket client can miss updates during a
   Redis blip, including a candle's closing snapshot. The next update corrects
-  an open candle, and REST has the closed one.
-- **No TLS** on the API, authentication is one optional shared key, and the
+  an open candle, and REST and `mdp:candles` have the closed one.
+- **No TLS** on the API, authentication is by optional shared keys, and the
   compose file's credentials are demo values. Put it behind a gateway before
   exposing it.
 
@@ -671,6 +728,13 @@ src/mdp/
   storage/          the Store protocol, TimescaleDB and in-memory stores, schema.sql
   hub.py, api.py    WebSocket fan-out, REST, health
   backfill.py       klines clients, gap detection and repair
+  klines.py         more klines clients, aliases and retries
+  analytics.py      latest, resample, summary, gaps, indicators, volume profile
+  market.py         trades and tickers
+  udf.py, sse.py    the TradingView feed and server-sent events
+  access.py         keys, rate limit
+  tools.py          export, import, verify, gaps, tail, check
+  webhook.py        closed candles to an HTTP endpoint
   metrics.py        Prometheus metrics
   cli.py            the mdp command
 bench/              throughput, latency and storage benchmarks

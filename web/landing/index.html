@@ -36,7 +36,7 @@
   <main>
     <section class="hero">
       <div class="hero-copy">
-        <p class="eyebrow">Binance · Kraken · Coinbase · <span>any matching engine</span></p>
+        <p class="eyebrow">Binance · Kraken · Coinbase · Bybit · OKX · Bitstamp · <span>any matching engine</span></p>
         <h1><span>Trades in.</span> <span>Correct candles out.</span></h1>
         <p class="lead">
           mdp-outbox ingests exchange trades, aggregates them into event-time
@@ -61,7 +61,7 @@
       <div class="pipeline">
         <div class="pipe-step">
           <h3>Adapters</h3>
-          <p>Binance, Kraken &amp; Coinbase public WebSockets, or any engine publishing JSON over WebSocket or Redis stream. Reconnect with backoff and full jitter.</p>
+          <p>Public WebSockets of six exchanges, or any engine publishing JSON over WebSocket or Redis stream. Reconnect with backoff and full jitter.</p>
         </div>
         <div class="pipe-arrow">→</div>
         <div class="pipe-step">
@@ -153,8 +153,8 @@
       <h2>Any source that speaks trades</h2>
       <div class="source-grid">
         <article class="card">
-          <h3>Binance, Kraken &amp; Coinbase</h3>
-          <p>Public WebSocket adapters, mapping venue symbols (<code>BTCUSDT</code>, <code>BTC/USD</code>) to the canonical <code>BASE-QUOTE</code> form.</p>
+          <h3>Six exchanges</h3>
+          <p>Public WebSocket adapters for Binance, Kraken, Coinbase, Bybit, OKX and Bitstamp, mapping venue symbols (<code>BTCUSDT</code>, <code>BTC/USD</code>) to the canonical <code>BASE-QUOTE</code> form.</p>
         </article>
         <article class="card">
           <h3>Your matching engine</h3>
