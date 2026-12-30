@@ -220,7 +220,7 @@ async def candles(
     closed: bool = False,
     order: Literal["asc", "desc"] = "asc",
     output: Annotated[Literal["json", "csv", "ndjson"], Query(alias="format")] = "json",
-) -> FilledCandlesResponse | CandlesResponse | Response:
+) -> Response:
     """Candles with ``from <= time < to``, oldest first.
 
     ``from`` and ``to`` take epoch milliseconds or ISO 8601. ``to`` defaults to
@@ -272,11 +272,11 @@ async def candles(
         return _ndjson(rows, filled, next_cursor)
     if output == "csv":
         return _csv(rows, filled, next_cursor)
-    if filled is None:
-        return CandlesResponse(symbol=symbol, tf=tf, candles=rows, next_cursor=next_cursor)
-    return FilledCandlesResponse(
-        symbol=symbol, tf=tf, candles=rows, filled=filled, next_cursor=next_cursor
-    )
+    page = CandlesResponse(symbol=symbol, tf=tf, candles=rows, next_cursor=next_cursor)
+    if filled is not None:
+        page = FilledCandlesResponse(**dict(page), filled=filled)
+    # Serialized here: FastAPI would validate every candle once more first.
+    return Response(page.model_dump_json(), media_type="application/json")
 
 
 @router.get("/v1/symbols")

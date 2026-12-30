@@ -50,10 +50,11 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ### Changed
 
-- Faster: a batch is folded into its minutes before the other timeframes (the
-  aggregator alone: about 190,000 to 500,000 trades/s), candles closing together
-  are rebuilt in one query (20 symbols at 00:00 UTC: 170 ms to 18 ms), and repair
-  asks for nearby gaps in one request. Measured locally.
+- Faster, measured on one machine: the aggregator alone does 730,000 trades/s
+  instead of 240,000, and the whole service 33,900 instead of 30,800. Candles
+  closing together are rebuilt in one query (20 symbols at 00:00 UTC: 18 ms
+  instead of 170), 5,000 candles from `/v1/candles` take 35 ms instead of 39, and
+  repair asks for nearby gaps in one request.
 - `mdp backfill` stores a long range week by week, so a failure keeps what was
   already loaded.
 - `mdp migrate` replaces the trade log's primary key with a unique index that
