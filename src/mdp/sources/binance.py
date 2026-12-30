@@ -21,7 +21,7 @@ import json
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 
-from mdp.normalizer import Rejected, RejectReason, SourceEvent, parse_trade
+from mdp.normalizer import BAD_PAYLOAD, Rejected, RejectReason, SourceEvent, parse_trade
 from mdp.schema import Side
 from mdp.sources.ws import WebSocketFeed
 from mdp.timeframes import from_ms
@@ -63,7 +63,7 @@ def parse_message(
                 ts_ingested=now or datetime.now(UTC),
             )
         ]
-    except (ArithmeticError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    except BAD_PAYLOAD as exc:
         return [Rejected(SOURCE, RejectReason.MALFORMED, raw, repr(exc))]
 
 

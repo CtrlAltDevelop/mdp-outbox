@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from mdp.schema import SYMBOL_PATTERN
 
 type SourceName = Literal["synthetic", "binance", "kraken", "coinbase", "bybit", "engine"]
 
@@ -68,3 +71,12 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [part.strip().upper() for part in value.split(",") if part.strip()]
         return value
+
+    @field_validator("symbols")
+    @classmethod
+    def _canonical_symbols(cls, value: list[str]) -> list[str]:
+        """Anything else would run, and dead-letter every trade."""
+        bad = [s for s in value if not re.fullmatch(SYMBOL_PATTERN[1:-1], s)]
+        if bad or not value:
+            raise ValueError(f"symbols must be BASE-QUOTE, like BTC-USDT: {bad or 'none given'}")
+        return list(dict.fromkeys(value))

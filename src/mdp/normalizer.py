@@ -41,6 +41,17 @@ class Rejected:
 
 type SourceEvent = Trade | Rejected
 
+# What decoding a hostile or garbled frame can raise. RecursionError: deeply nested JSON.
+BAD_PAYLOAD = (
+    ArithmeticError,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+    IndexError,
+    RecursionError,
+)
+
 
 def parse_trade(source: str, payload: str, **fields: Any) -> Trade | Rejected:
     """Build a trade from decoded fields, or a ``Rejected`` naming what was wrong."""

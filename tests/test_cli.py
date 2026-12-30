@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 
 from mdp.cli import build_source, parse_args
 from mdp.config import Settings
@@ -45,3 +46,14 @@ def test_subcommands_parse() -> None:
     assert (args.symbol, args.end) == ("btc-usdt", "1790244000000")
     with pytest.raises(SystemExit):
         parse_args(["explode"])
+
+
+@pytest.mark.parametrize("symbols", ["BTCUSDT", "BTC-USDT,ETH/USDT", ""])
+def test_symbols_no_trade_could_match_are_refused_at_startup(symbols: str) -> None:
+    # Every trade would be dead-lettered as malformed instead.
+    with pytest.raises(ValidationError, match="BASE-QUOTE"):
+        settings(symbols=symbols)
+
+
+def test_a_symbol_listed_twice_is_served_once() -> None:
+    assert settings(symbols="BTC-USDT,ETH-USDT,btc-usdt").symbols == ["BTC-USDT", "ETH-USDT"]

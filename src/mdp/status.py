@@ -13,7 +13,7 @@ from redis.exceptions import ResponseError
 
 from mdp import dlq
 from mdp.backfill import SETTLE_MS, contiguous
-from mdp.normalizer import RejectReason
+from mdp.normalizer import BAD_PAYLOAD, RejectReason
 from mdp.sources.engine import symbol_lookup
 from mdp.storage import Store
 from mdp.streams import trades_stream
@@ -49,7 +49,7 @@ def _symbol_of(entry: dlq.Entry, known: dict[str, str]) -> str:
             item = item.get("data", item)
             item = item[0] if isinstance(item, list) else item
             name = item.get("symbol") or item.get("s") or item.get("product_id")
-        except (ValueError, AttributeError, IndexError, KeyError):
+        except BAD_PAYLOAD:
             pass
     return known.get(name, name) if isinstance(name, str) and name else "unknown"
 

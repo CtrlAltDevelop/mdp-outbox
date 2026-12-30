@@ -19,9 +19,10 @@ import argparse
 import asyncio
 import contextlib
 import logging
+import signal
 import sys
 import time
-from collections.abc import AsyncIterator, Coroutine, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -95,7 +96,9 @@ async def ingest(settings: Settings) -> None:
     source = build_source(settings)
     log.info("ingesting %s from %s", ",".join(settings.symbols), source.name)
     async with aioredis.Redis.from_url(settings.redis_url) as redis:
-        await IngestService(source, Normalizer(settings.symbols), redis).run()
+        service = IngestService(source, Normalizer(settings.symbols), redis)
+        _on_terminate(service.stop)  # what was read is still written
+        await service.run()
 
 
 async def aggregate(settings: Settings) -> None:
@@ -297,6 +300,31 @@ def command(  # noqa: PLR0911 - one return per subcommand
             return backfill(settings, args.symbol.upper(), args.start, args.end)
 
 
+def _on_terminate(stop: Callable[[], object]) -> None:
+    with contextlib.suppress(NotImplementedError):  # Windows has no such signal
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop)
+
+
+async def run_until_terminated(work: Coroutine[Any, Any, None]) -> None:
+    """Run a command; SIGTERM ends it in order, closing its connections.
+
+    As a container's first process, one without a handler would ignore the signal
+    and be killed when the grace period runs out.
+    """
+    task = asyncio.ensure_future(work)
+    _on_terminate(task.cancel)
+    try:
+        await asyncio.wait([task])
+    except asyncio.CancelledError:  # Ctrl-C
+        task.cancel()
+        await asyncio.wait([task])
+        raise
+    if task.cancelled():
+        log.info("terminated")
+        return
+    task.result()
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     settings = Settings()
@@ -307,7 +335,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     # psycopg's async driver needs a selector loop; it is the default outside Windows.
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(command(args, settings), loop_factory=loop_factory)
+        asyncio.run(run_until_terminated(command(args, settings)), loop_factory=loop_factory)
 
 
 if __name__ == "__main__":

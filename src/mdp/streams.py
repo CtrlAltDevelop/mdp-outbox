@@ -53,12 +53,17 @@ def decode_trade(fields: dict[bytes, bytes]) -> Trade | Rejected:
         return Rejected("unknown", RejectReason.MALFORMED, payload, str(exc.errors()[:3]))
 
 
+def _encodable(value: object) -> str:
+    # A lone surrogate from a JSON escape has no UTF-8 form: keep it as "\\ud800".
+    return str(value).encode(errors="backslashreplace").decode()
+
+
 def dead_letter(rejected: Rejected, stage: str) -> Fields:
     return {
         "reason": rejected.reason.value,
         "stage": stage,
         "source": rejected.source,
-        "detail": rejected.detail,
-        "payload": rejected.payload,
+        "detail": _encodable(rejected.detail),
+        "payload": _encodable(rejected.payload),
         "at": datetime.now(UTC).isoformat(),
     }
