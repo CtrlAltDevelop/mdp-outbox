@@ -196,7 +196,7 @@ Binance trade ids now carry the symbol, so the two would not deduplicate.
 
 ## API
 
-**API key (optional).** With `MDP_API_KEY` set (ASCII), every `/v1` request
+**API key (optional).** With `MDP_API_KEY` set (ASCII), every `/v1` and `/udf` request
 needs it: REST in the `X-API-Key` header (401 otherwise); the WebSocket in the
 same header or, from a browser, which cannot set one, as the first message
 `{"op": "auth", "key": "..."}`, answered with `{"op": "authenticated"}`. A wrong
@@ -222,7 +222,9 @@ API key for that.
 | `limit` | optional | 1 to 5000, default 1000 |
 | `fill` | optional | `flat` fills holes; off by default |
 | `cursor` | optional | `next_cursor` of the previous page; replaces `from` |
-| `format` | optional | `json` (default) or `csv` |
+| `format` | optional | `json` (default), `csv` or `ndjson` (one candle a line) |
+| `closed` | optional | `true` leaves out candles that can still change |
+| `order` | optional | `asc` (default) or `desc`, newest first; `from` is then open unless given, and `cursor` replaces `to` |
 
 With `fill=flat`, a bucket with no candle gets one at the previous close with
 zero volume and `trades: 0`, and the response lists those in `filled` (epoch
@@ -241,10 +243,58 @@ curl 'http://localhost:8000/v1/candles?symbol=BTC-USDT&tf=5m&from=2026-09-26T00:
 
 When the range holds more than `limit` candles the response has a
 `next_cursor`: repeat the request with it as `cursor` until it is `null`. With
-`format=csv` the cursor is in the `X-Next-Cursor` header instead.
+`format=csv` or `ndjson` the cursor is in the `X-Next-Cursor` header instead.
+
+Every REST answer has an `ETag`. Send it back as `If-None-Match` and an unchanged
+answer comes as an empty 304.
 
 It returns 404 for a symbol this deployment does not serve, and 422 for a bad
 timeframe or range.
+
+### `GET /v1/candles/latest`
+
+`?tf=1m&symbols=BTC-USDT,ETH-USDT`: the current candle of each symbol in one request,
+as `{"tf": "1m", "candles": {"BTC-USDT": {...}}}`. Without `symbols`, all of them.
+
+### `GET /v1/resample`
+
+`?symbol=BTC-USDT&interval=6h`: candles of any width in minutes, hours, days or weeks
+(`3m`, `45m`, `6h`, `1w`; at most `366d`), made from the stored ones at read time. Weeks
+start on Monday and everything else counts from the epoch, in UTC. Buckets are whole:
+the ones that open between `from` and `to`. `limit` (default 500) sets how far back
+`from` is by default; a range holds at most 1000 buckets.
+
+### `GET /v1/summary`
+
+`?symbol=BTC-USDT&from=...&to=...`: a range as one bar, with its `change` and the volume-weighted
+average price since `from` in `bar.vwap`. The last 24 hours by default, at most 366 days.
+
+### `GET /v1/indicators`
+
+`?symbol=BTC-USDT&tf=1h&name=sma:20&name=macd`: indicators at the newest `limit` candles
+(default 200, at most 1000) before `to`. Repeat `name`, up to ten times.
+
+| `name` | | Lines |
+| --- | --- | --- |
+| `sma:20`, `ema:20` | moving averages of the close | one |
+| `rsi:14`, `atr:14` | with Wilder's smoothing | one |
+| `vwap:20` | volume-weighted price over the last 20 candles | one |
+| `bb:20:2` | Bollinger bands | `bb:20:2`, `...:upper`, `...:lower` |
+| `macd:12:26:9` | | `macd:12:26:9`, `...:signal`, `...:histogram` |
+
+The numbers shown are the defaults and may be left out. A value is `null` until there is
+enough history; smoothed ones are started five periods earlier than the first one returned.
+
+### `GET /v1/volume-profile`
+
+`?symbol=BTC-USDT&bins=24`: volume by price over the logged trades, in up to 200 equal steps,
+with the taker's side and the busiest step as `point_of_control`. The last hour by default, at
+most 24 hours. Minutes that a repair recovered as candles have no trades to count.
+
+### `GET /v1/gaps`
+
+`?symbol=BTC-USDT&from=...`: ranges of minutes without a candle, `start` inclusive and `end`
+exclusive. The last 24 hours by default, at most 31 days. A quiet minute is one too (ADR 0005).
 
 ### `GET /v1/ticker`
 
@@ -256,18 +306,24 @@ timeframe or range.
 
 `change` is measured from the open of the first candle in the window (less than
 24 hours back if history is shorter); `time` is the newest candle's. 404 for an
-unknown symbol, or when nothing traded in the window.
+unknown symbol, or when nothing traded in the window. `window=1h` (up to `7d`) replaces the
+24 hours.
 
 ### `GET /v1/tickers`
 
 `{"tickers": [...]}`: the above for every symbol, leaving out any that did not
-trade in the window.
+trade in the window. `window` works here too, `sort` (`change_percent`, `volume` or
+`quote_volume`) puts the largest first and `limit` keeps the top ones.
 
 ### `GET /v1/trades`
 
 `?symbol=BTC-USDT&limit=100` (at most 1000): the newest counted trades, oldest
 first, as `{"symbol": ..., "trades": [...]}`. Late trades are not among them,
 and the log keeps seven days.
+
+`side=buy` and `min_notional=100000` (price times quantity) keep only matching trades. With
+`from`, and optionally `to`, it pages forward through the log instead: repeat the request with
+`next_cursor` as `cursor`, and the same `to` and filters, until it is `null`.
 
 ### `GET /v1/symbols`
 
@@ -277,6 +333,12 @@ can discover what to ask for.
 ```json
 {"symbols": ["BTC-USDT"], "timeframes": ["1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d"]}
 ```
+
+### TradingView
+
+`/udf` speaks TradingView's Universal Data Feed protocol: give their charting library
+`new Datafeeds.UDFCompatibleDatafeed("http://localhost:8000/udf")`. It serves 1 minute to 1
+week. An API key applies here too, so with one set, a proxy must add the header.
 
 ### WebSocket `/v1/ws`
 

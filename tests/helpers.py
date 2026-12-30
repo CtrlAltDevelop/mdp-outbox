@@ -24,6 +24,7 @@ def trade(
     *,
     symbol: str = "BTC-USDT",
     source: str = "test",
+    side: Side = Side.BUY,
 ) -> Trade:
     return Trade(
         source=source,
@@ -31,7 +32,7 @@ def trade(
         trade_id=str(trade_id),
         price=Decimal(price),
         qty=Decimal(qty),
-        side=Side.BUY,
+        side=side,
         ts_exchange=ts,
         ts_ingested=ts,
     )

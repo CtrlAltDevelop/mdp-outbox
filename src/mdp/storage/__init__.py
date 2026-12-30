@@ -10,10 +10,11 @@ include them commit or roll back together with them. See ADR 0002.
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, Protocol
 
-from mdp.schema import Candle, Trade
+from mdp.schema import Bar, Candle, Side, Trade
 from mdp.timeframes import Timeframe
 
 
@@ -28,6 +29,38 @@ class DayStats:
     low: Decimal
     volume: Decimal
     quote_volume: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class TradeFilter:
+    """Which of a symbol's logged trades to read; ``None`` leaves a bound open."""
+
+    start_ms: int | None = None
+    end_ms: int | None = None
+    after: tuple[datetime, str, str] | None = None  # time, id, source: only those behind it
+    side: Side | None = None
+    min_notional: Decimal | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PriceLevel:
+    low: Decimal
+    high: Decimal
+    volume: Decimal
+    buy_volume: Decimal
+    trades: int
+
+
+def price_levels(
+    low: Decimal, high: Decimal, bins: int, filled: Mapping[int, tuple[Decimal, Decimal, int]]
+) -> list[PriceLevel]:
+    """Every step from ``low`` to ``high``, with what ``filled`` holds by index."""
+    if low == high:
+        bins = 1
+    step = (high - low) / bins
+    edges = [*(low + step * i for i in range(bins)), high]
+    empty = (Decimal(0), Decimal(0), 0)
+    return [PriceLevel(edges[i], edges[i + 1], *filled.get(i, empty)) for i in range(bins)]
 
 
 class StoreTransaction(Protocol):
@@ -69,13 +102,53 @@ class StoreTransaction(Protocol):
 
 class CandleReader(Protocol):
     async def get_candles(
-        self, symbol: str, tf: Timeframe, start_ms: int, end_ms: int, limit: int
+        self,
+        symbol: str,
+        tf: Timeframe,
+        start_ms: int,
+        end_ms: int,
+        limit: int,
+        *,
+        closed_only: bool = False,
+        newest_first: bool = False,
     ) -> list[Candle]:
-        """Candles with ``start_ms <= time < end_ms``, oldest first."""
+        """Candles with ``start_ms <= time < end_ms``, oldest first unless told otherwise."""
+        ...
+
+    async def latest_candles(self, symbols: Sequence[str], tf: Timeframe) -> dict[str, Candle]:
+        """Each symbol's newest candle; symbols with none are absent."""
+        ...
+
+    async def resample(
+        self,
+        symbol: str,
+        tf: Timeframe,
+        width_ms: int,
+        *,
+        origin_ms: int,
+        start_ms: int,
+        end_ms: int,
+    ) -> list[Bar]:
+        """``tf`` candles in ``[start_ms, end_ms)`` as buckets of ``width_ms``, oldest first.
+
+        Buckets are counted from ``origin_ms``; one is closed if all it is made of is.
+        """
         ...
 
     async def recent_trades(self, symbol: str, limit: int) -> list[Trade]:
         """The newest ``limit`` logged trades, oldest first."""
+        ...
+
+    async def get_trades(
+        self, symbol: str, where: TradeFilter, limit: int, *, newest: bool = False
+    ) -> list[Trade]:
+        """The first (or ``newest``) ``limit`` matching trades, oldest first either way."""
+        ...
+
+    async def volume_profile(
+        self, symbol: str, start_ms: int, end_ms: int, bins: int
+    ) -> list[PriceLevel]:
+        """Logged volume by price: equal steps from the lowest price to the highest."""
         ...
 
     async def day_stats(

@@ -7,6 +7,21 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+### Added
+
+- `GET /v1/candles`: `closed=true`, `order=desc` and `format=ndjson`; every REST
+  answer has an `ETag` and honours `If-None-Match`.
+- `GET /v1/candles/latest`: the current candle of many symbols.
+- `GET /v1/resample`: candles of any width, such as `3m`, `6h` or `1w`.
+- `GET /v1/summary`: a range as one bar, with its average price.
+- `GET /v1/indicators`: SMA, EMA, RSI, ATR, rolling VWAP, Bollinger bands, MACD.
+- `GET /v1/volume-profile`: volume by price.
+- `GET /v1/gaps`: ranges of missing minutes.
+- `GET /v1/trades`: `side` and `min_notional` filters, and paging forward through
+  the log with `from`, `to` and `cursor`.
+- `GET /v1/ticker` and `/v1/tickers`: `window`; `/v1/tickers`: `sort` and `limit`.
+- `/udf`: TradingView's data feed protocol.
+
 ### Changed
 
 - Faster: a batch is folded into its minutes before the other timeframes (the

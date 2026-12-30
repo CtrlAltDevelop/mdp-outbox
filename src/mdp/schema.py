@@ -123,6 +123,13 @@ class Candle(BaseModel):
         return (self.symbol, self.tf, self.time)
 
 
+class Bar(Candle):
+    """A candle of any width: ``tf`` only says what it was made from, and is not sent."""
+
+    symbol: str = Field(exclude=True)
+    tf: Timeframe = Field(exclude=True)
+
+
 def roll_up(tf: Timeframe, minutes: Sequence[Candle]) -> Candle:
     """The closed ``tf`` candle made of these 1m candles: one bucket, oldest first."""
     with localcontext(EXACT):

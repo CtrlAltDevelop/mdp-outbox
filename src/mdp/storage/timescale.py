@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from importlib.resources import files
 from typing import Any
 
@@ -16,8 +17,8 @@ from psycopg.rows import TupleRow
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
-from mdp.schema import Candle, Trade
-from mdp.storage import DayStats
+from mdp.schema import Bar, Candle, Trade
+from mdp.storage import DayStats, PriceLevel, TradeFilter, price_levels
 from mdp.timeframes import BASE_TIMEFRAME, Timeframe, from_ms, to_ms
 
 _INSERT_TRADES = """
@@ -55,13 +56,6 @@ SELECT * FROM unnest(%s::text[], %s::jsonb[])
 ON CONFLICT (symbol) DO UPDATE SET state = EXCLUDED.state, updated_at = now()
 """
 
-_RECENT_TRADES = """
-SELECT ts, source, trade_id, symbol, price, qty, side, ts_ingested FROM trades
-WHERE symbol = %s
-ORDER BY ts DESC, length(trade_id) DESC, trade_id DESC
-LIMIT %s
-"""
-
 _DAY_STATS = """
 SELECT symbol, max(bucket), first(open, bucket), last(close, bucket), max(high), min(low),
        sum(volume), sum(quote_volume)
@@ -87,6 +81,66 @@ FROM candles
 WHERE symbol = %s AND tf = %s AND bucket >= %s AND bucket < %s
 ORDER BY bucket
 LIMIT %s
+"""
+
+_SELECT_CLOSED = _SELECT_CANDLES.replace("ORDER BY", "  AND closed\nORDER BY")
+_NEWEST_CANDLES = _SELECT_CANDLES.replace("ORDER BY bucket", "ORDER BY bucket DESC")
+_NEWEST_CLOSED = _SELECT_CLOSED.replace("ORDER BY bucket", "ORDER BY bucket DESC")
+
+_LATEST_OF_EACH = """
+SELECT c.* FROM unnest(%s::text[]) AS s(symbol)
+CROSS JOIN LATERAL (
+    SELECT symbol, tf, bucket, open, high, low, close, volume, quote_volume, buy_volume, trades,
+           closed
+    FROM candles WHERE symbol = s.symbol AND tf = %s ORDER BY bucket DESC LIMIT 1
+) c
+"""
+
+_RESAMPLE = """
+SELECT symbol, tf, time_bucket(%(width)s, bucket, %(origin)s::timestamptz) AS b,
+       first(open, bucket), max(high), min(low), last(close, bucket),
+       sum(volume), sum(quote_volume),
+       CASE WHEN count(buy_volume) = count(*) THEN sum(buy_volume) END, sum(trades),
+       bool_and(closed)
+FROM candles
+WHERE symbol = %(symbol)s AND tf = %(tf)s AND bucket >= %(start)s AND bucket < %(end)s
+GROUP BY symbol, tf, b
+ORDER BY b
+"""
+
+# `after` repeats its timestamp as a plain bound, which the index can use.
+_SELECT_TRADES = """
+SELECT ts, source, trade_id, symbol, price, qty, side, ts_ingested FROM trades
+WHERE symbol = %(symbol)s
+  AND ts >= coalesce(%(start)s::timestamptz, '-infinity')
+  AND ts < coalesce(%(end)s::timestamptz, 'infinity')
+  AND ts >= coalesce(%(after_ts)s::timestamptz, '-infinity')
+  AND (%(after_ts)s::timestamptz IS NULL
+       OR (ts, length(trade_id), trade_id COLLATE "C", source COLLATE "C")
+          > (%(after_ts)s::timestamptz, length(%(after_id)s::text), %(after_id)s::text,
+             %(after_source)s::text))
+  AND (%(side)s::text IS NULL OR side = %(side)s::text)
+  AND (%(min_notional)s::numeric IS NULL OR price * qty >= %(min_notional)s::numeric)
+ORDER BY ts, length(trade_id), trade_id COLLATE "C", source COLLATE "C"
+LIMIT %(limit)s
+"""
+_NEWEST_TRADES = _SELECT_TRADES.replace(
+    'ORDER BY ts, length(trade_id), trade_id COLLATE "C", source COLLATE "C"',
+    'ORDER BY ts DESC, length(trade_id) DESC, trade_id COLLATE "C" DESC, source COLLATE "C" DESC',
+)
+
+# width_bucket puts the highest price in a step of its own, and refuses equal bounds.
+_VOLUME_PROFILE = """
+WITH t AS MATERIALIZED (
+    SELECT price, qty, side FROM trades
+    WHERE symbol = %(symbol)s AND ts >= %(start)s AND ts < %(end)s
+), b AS (SELECT min(price) AS low, max(price) AS high FROM t)
+SELECT b.low, b.high,
+       CASE WHEN b.low = b.high THEN 0
+            ELSE least(width_bucket(price, b.low, b.high, %(bins)s), %(bins)s) - 1 END AS step,
+       sum(qty), coalesce(sum(qty) FILTER (WHERE side = 'buy'), 0), count(*)
+FROM t CROSS JOIN b
+GROUP BY b.low, b.high, step
 """
 
 _SELECT_LATEST = """
@@ -270,21 +324,39 @@ class _TimescaleTransaction:
         await self._conn.execute(_SAVE_STATES, (symbols, [Jsonb(states[s]) for s in symbols]))
 
 
-def _candle(row: tuple[Any, ...]) -> Candle:
+def _fields(row: tuple[Any, ...]) -> dict[str, Any]:
     symbol, tf, bucket, o, h, lo, c, volume, quote_volume, buy_volume, trades, closed = row
-    return Candle(
+    return {
+        "symbol": symbol,
+        "tf": Timeframe(tf),
+        "time": to_ms(bucket),
+        "open": o,
+        "high": h,
+        "low": lo,
+        "close": c,
+        "volume": volume,
+        "quote_volume": quote_volume,
+        "buy_volume": buy_volume,
+        "trades": trades,
+        "closed": closed,
+    }
+
+
+def _candle(row: tuple[Any, ...]) -> Candle:
+    return Candle(**_fields(row))
+
+
+def _trade(row: tuple[Any, ...]) -> Trade:
+    ts, source, trade_id, symbol, price, qty, side, ingested = row
+    return Trade(
+        ts_exchange=ts,
+        source=source,
+        trade_id=trade_id,
         symbol=symbol,
-        tf=Timeframe(tf),
-        time=to_ms(bucket),
-        open=o,
-        high=h,
-        low=lo,
-        close=c,
-        volume=volume,
-        quote_volume=quote_volume,
-        buy_volume=buy_volume,
-        trades=trades,
-        closed=closed,
+        price=price,
+        qty=qty,
+        side=side,
+        ts_ingested=ingested,
     )
 
 
@@ -308,32 +380,98 @@ class TimescaleStore:
             return await _TimescaleTransaction(conn).load_states(symbols)
 
     async def get_candles(
-        self, symbol: str, tf: Timeframe, start_ms: int, end_ms: int, limit: int
+        self,
+        symbol: str,
+        tf: Timeframe,
+        start_ms: int,
+        end_ms: int,
+        limit: int,
+        *,
+        closed_only: bool = False,
+        newest_first: bool = False,
     ) -> list[Candle]:
+        if newest_first:
+            query = _NEWEST_CLOSED if closed_only else _NEWEST_CANDLES
+        else:
+            query = _SELECT_CLOSED if closed_only else _SELECT_CANDLES
         async with self._pool.connection() as conn:
             cur = await conn.execute(
-                _SELECT_CANDLES, (symbol, tf.value, from_ms(start_ms), from_ms(end_ms), limit)
+                query, (symbol, tf.value, from_ms(start_ms), from_ms(end_ms), limit)
             )
             return [_candle(row) for row in await cur.fetchall()]
 
-    async def recent_trades(self, symbol: str, limit: int) -> list[Trade]:
+    async def latest_candles(self, symbols: Sequence[str], tf: Timeframe) -> dict[str, Candle]:
         async with self._pool.connection() as conn:
-            cur = await conn.execute(_RECENT_TRADES, (symbol, limit))
-            return [
-                Trade(
-                    ts_exchange=ts,
-                    source=source,
-                    trade_id=trade_id,
-                    symbol=name,
-                    price=price,
-                    qty=qty,
-                    side=side,
-                    ts_ingested=ingested,
-                )
-                for ts, source, trade_id, name, price, qty, side, ingested in reversed(
-                    await cur.fetchall()
-                )
-            ]
+            cur = await conn.execute(_LATEST_OF_EACH, (list(symbols), tf.value))
+            return {row[0]: _candle(row) for row in await cur.fetchall()}
+
+    async def resample(
+        self,
+        symbol: str,
+        tf: Timeframe,
+        width_ms: int,
+        *,
+        origin_ms: int,
+        start_ms: int,
+        end_ms: int,
+    ) -> list[Bar]:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                _RESAMPLE,
+                {
+                    "symbol": symbol,
+                    "tf": tf.value,
+                    "width": timedelta(milliseconds=width_ms),
+                    "origin": from_ms(origin_ms),
+                    "start": from_ms(start_ms),
+                    "end": from_ms(end_ms),
+                },
+            )
+            return [Bar.model_validate(_fields(row)) for row in await cur.fetchall()]
+
+    async def recent_trades(self, symbol: str, limit: int) -> list[Trade]:
+        return await self.get_trades(symbol, TradeFilter(), limit, newest=True)
+
+    async def get_trades(
+        self, symbol: str, where: TradeFilter, limit: int, *, newest: bool = False
+    ) -> list[Trade]:
+        after_ts, after_id, after_source = where.after or (None, None, None)
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                _NEWEST_TRADES if newest else _SELECT_TRADES,
+                {
+                    "symbol": symbol,
+                    "start": None if where.start_ms is None else from_ms(where.start_ms),
+                    "end": None if where.end_ms is None else from_ms(where.end_ms),
+                    "after_ts": after_ts,
+                    "after_id": after_id,
+                    "after_source": after_source,
+                    "side": where.side and where.side.value,
+                    "min_notional": where.min_notional,
+                    "limit": limit,
+                },
+            )
+            rows = [_trade(row) for row in await cur.fetchall()]
+        return rows[::-1] if newest else rows
+
+    async def volume_profile(
+        self, symbol: str, start_ms: int, end_ms: int, bins: int
+    ) -> list[PriceLevel]:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                _VOLUME_PROFILE,
+                {
+                    "symbol": symbol,
+                    "start": from_ms(start_ms),
+                    "end": from_ms(end_ms),
+                    "bins": bins,
+                },
+            )
+            rows = await cur.fetchall()
+        if not rows:
+            return []
+        low, high = rows[0][:2]
+        return price_levels(low, high, bins, {row[2]: (row[3], row[4], row[5]) for row in rows})
 
     async def day_stats(
         self, symbols: Sequence[str], start_ms: int, end_ms: int

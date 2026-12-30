@@ -14,9 +14,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from datetime import UTC, datetime
-from decimal import Decimal
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Any, Literal
 
 import redis.asyncio as aioredis
 from fastapi import (
@@ -36,7 +34,7 @@ from fastapi.security import APIKeyHeader
 from prometheus_client import make_asgi_app
 from pydantic import BaseModel
 
-from mdp import __version__
+from mdp import __version__, analytics, market, udf
 from mdp.fill import fill_flat
 from mdp.hub import (
     CHANNEL_PATTERN,
@@ -45,9 +43,19 @@ from mdp.hub import (
     Client,
     ClientTooSlowError,
 )
-from mdp.schema import Candle, DecimalStr, Trade
-from mdp.storage import CandleReader, DayStats
-from mdp.timeframes import Timeframe, from_ms, to_ms
+from mdp.params import (
+    EARLIEST_MS,
+    LATEST_MS,
+    Backend,
+    ConditionalRoute,
+    known_symbol,
+    now_ms,
+    parse_time,
+)
+from mdp.schema import Candle
+from mdp.timeframes import Timeframe
+
+__all__ = ["Backend", "create_app", "parse_time"]
 
 log = logging.getLogger(__name__)
 
@@ -55,14 +63,8 @@ MAX_LIMIT = 5_000
 MAX_CHANNELS_PER_CLIENT = 50
 API_KEY_HEADER = "X-API-Key"
 AUTH_TIMEOUT_S = 10.0
-_EARLIEST_MS = to_ms(datetime.min.replace(tzinfo=UTC))
-_LATEST_MS = to_ms(datetime.max.replace(tzinfo=UTC))
 _UNAUTHORIZED = {"op": "error", "error": "unauthorized"}
 _api_key_header = APIKeyHeader(name=API_KEY_HEADER, auto_error=False)
-
-
-class Backend(CandleReader, Protocol):
-    async def ping(self) -> None: ...
 
 
 type Resources = Callable[[], AbstractAsyncContextManager[tuple[Backend, aioredis.Redis]]]
@@ -75,27 +77,8 @@ class CandlesResponse(BaseModel):
     next_cursor: int | None = None  # pass as `cursor` for the next page
 
 
-class TradesResponse(BaseModel):
-    symbol: str
-    trades: list[Trade]
-
-
 class FilledCandlesResponse(CandlesResponse):
     filled: list[int]  # the `time` of every candle that was made up
-
-
-def parse_time(value: str) -> int:
-    """Epoch milliseconds, or an ISO 8601 timestamp (UTC unless it says otherwise)."""
-    try:
-        if value.lstrip("-").isdigit():
-            ms = int(value)
-        else:
-            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            ms = to_ms(parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC))
-        from_ms(ms)  # out of datetime's range: refuse it here, not as a 500 later
-    except (ValueError, OverflowError):
-        raise HTTPException(422, f"not a timestamp: {value!r}") from None
-    return ms
 
 
 class SymbolsResponse(BaseModel):
@@ -110,33 +93,12 @@ def _matches(expected: str, given: object) -> bool:
     return hmac.compare_digest(given.encode(errors="surrogatepass"), expected.encode())
 
 
-def _known_symbol(request: Request, symbol: str) -> str:
-    known: frozenset[str] = request.app.state.symbols
-    if symbol not in known:
-        raise HTTPException(404, f"unknown symbol {symbol!r}; serving {sorted(known)}")
-    return symbol
-
-
 def _require_key(
     request: Request, given: Annotated[str | None, Security(_api_key_header)] = None
 ) -> None:
     expected: str = request.app.state.api_key
     if expected and not _matches(expected, given):
         raise HTTPException(401, "missing or wrong API key")
-
-
-class TickerResponse(BaseModel):
-    """A rolling 24 hours, at minute granularity."""
-
-    symbol: str
-    time: int  # open time of the newest 1m candle
-    last: DecimalStr
-    change: DecimalStr  # since the open of the first candle in the window
-    change_percent: DecimalStr
-    high: DecimalStr
-    low: DecimalStr
-    volume: DecimalStr
-    quote_volume: DecimalStr
 
 
 _CSV_COLUMNS = (
@@ -154,7 +116,6 @@ _CSV_COLUMNS = (
     "closed",
 )
 NEXT_CURSOR_HEADER = "X-Next-Cursor"
-MAX_TRADES = 1_000
 
 
 def _csv(rows: Sequence[Candle], filled: list[int] | None, next_cursor: int | None) -> Response:
@@ -173,11 +134,27 @@ def _csv(rows: Sequence[Candle], filled: list[int] | None, next_cursor: int | No
                 for v in values
             )
         )
-    headers = {} if next_cursor is None else {NEXT_CURSOR_HEADER: str(next_cursor)}
-    return Response("\r\n".join(lines) + "\r\n", media_type="text/csv", headers=headers)
+    body = "\r\n".join(lines) + "\r\n"
+    return Response(body, media_type="text/csv", headers=_cursor_header(next_cursor))
 
 
-router = APIRouter()  # data: behind the API key, when one is set
+def _ndjson(rows: Sequence[Candle], filled: list[int] | None, next_cursor: int | None) -> Response:
+    if filled is None:
+        lines = [candle.model_dump_json() for candle in rows]
+    else:
+        made_up = set(filled)
+        lines = [
+            json.dumps(c.model_dump(mode="json") | {"filled": c.time in made_up}) for c in rows
+        ]
+    body = "".join(f"{line}\n" for line in lines)
+    return Response(body, media_type="application/x-ndjson", headers=_cursor_header(next_cursor))
+
+
+def _cursor_header(next_cursor: int | None) -> dict[str, str]:
+    return {} if next_cursor is None else {NEXT_CURSOR_HEADER: str(next_cursor)}
+
+
+router = APIRouter(route_class=ConditionalRoute)  # data: behind the API key, when one is set
 public = APIRouter()  # probes, and the WebSocket, which checks the key itself
 
 
@@ -210,10 +187,27 @@ def create_app(
             expose_headers=[NEXT_CURSOR_HEADER],
         )
     app.state.api_key = api_key
-    app.include_router(router, dependencies=[Depends(_require_key)])
+    for data in (router, market.router, analytics.router, udf.router):
+        app.include_router(data, dependencies=[Depends(_require_key)])
     app.include_router(public)
     app.mount("/metrics", make_asgi_app())
     return app
+
+
+def _bounds(
+    start: str | None, end: str | None, cursor: int | None, width: int, *, newest_first: bool
+) -> tuple[int, int]:
+    end_ms = parse_time(end) if end else now_ms()
+    if newest_first:
+        start_ms = parse_time(start) if start else EARLIEST_MS
+        end_ms = min(end_ms, cursor) if cursor is not None else end_ms
+    elif cursor is not None:
+        start_ms = cursor
+    else:
+        start_ms = parse_time(start) if start else max(end_ms - width, EARLIEST_MS)
+    if start_ms >= end_ms:
+        raise HTTPException(422, "`from` must be before `to`")
+    return start_ms, end_ms
 
 
 @router.get("/v1/candles", response_model=FilledCandlesResponse | CandlesResponse)
@@ -226,8 +220,10 @@ async def candles(
     end: Annotated[str | None, Query(alias="to")] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 1_000,
     fill: Literal["flat"] | None = None,
-    cursor: Annotated[int | None, Query(ge=_EARLIEST_MS, le=_LATEST_MS)] = None,
-    output: Annotated[Literal["json", "csv"], Query(alias="format")] = "json",
+    cursor: Annotated[int | None, Query(ge=EARLIEST_MS, le=LATEST_MS)] = None,
+    closed: bool = False,
+    order: Literal["asc", "desc"] = "asc",
+    output: Annotated[Literal["json", "csv", "ndjson"], Query(alias="format")] = "json",
 ) -> FilledCandlesResponse | CandlesResponse | Response:
     """Candles with ``from <= time < to``, oldest first.
 
@@ -237,24 +233,30 @@ async def candles(
 
     When the range holds more than ``limit`` candles, ``next_cursor`` is set:
     repeat the request with it as ``cursor``, which then replaces ``from``.
-    ``format=csv`` returns CSV, with the cursor in the ``X-Next-Cursor`` header.
+    ``format=csv`` returns CSV and ``ndjson`` one candle a line, with the cursor in
+    the ``X-Next-Cursor`` header.
+
+    ``closed=true`` leaves out candles that can still change. ``order=desc`` starts
+    from the newest; ``from`` is then open unless given, so sparse series fill a
+    page, and ``cursor`` replaces ``to``.
     """
     state = request.app.state
-    _known_symbol(request, symbol)
-    end_ms = parse_time(end) if end else to_ms(datetime.now(UTC))
-    if cursor is not None:
-        start_ms = cursor
-    else:
-        start_ms = parse_time(start) if start else max(end_ms - limit * tf.ms, _EARLIEST_MS)
-    if start_ms >= end_ms:
-        raise HTTPException(422, "`from` must be before `to`")
+    known_symbol(request, symbol)
+    newest_first = order == "desc"
+    if fill and (newest_first or closed):
+        raise HTTPException(422, "`fill` works with neither `order=desc` nor `closed`")
+    start_ms, end_ms = _bounds(start, end, cursor, limit * tf.ms, newest_first=newest_first)
     # One row more than asked, to know whether another page follows.
-    rows = await state.store.get_candles(symbol, tf, start_ms, end_ms, limit + 1)
+    options = {"closed_only": closed, "newest_first": newest_first}
+    rows = await state.store.get_candles(
+        symbol, tf, start_ms, end_ms, limit + 1, **{k: v for k, v in options.items() if v}
+    )
     filled: list[int] | None = None
     next_cursor: int | None = None
     if fill is None:
         if len(rows) > limit:
-            next_cursor, rows = rows[limit].time, rows[:limit]
+            next_cursor = rows[limit - 1 if newest_first else limit].time
+            rows = rows[:limit]
     else:
         newest = await state.store.latest_candle(symbol, tf)
         rows, filled = fill_flat(
@@ -270,65 +272,14 @@ async def candles(
             following = rows[-1].time + tf.ms
             if following < end_ms and following <= newest.time:
                 next_cursor = following
+    if output == "ndjson":
+        return _ndjson(rows, filled, next_cursor)
     if output == "csv":
         return _csv(rows, filled, next_cursor)
     if filled is None:
         return CandlesResponse(symbol=symbol, tf=tf, candles=rows, next_cursor=next_cursor)
     return FilledCandlesResponse(
         symbol=symbol, tf=tf, candles=rows, filled=filled, next_cursor=next_cursor
-    )
-
-
-@router.get("/v1/trades")
-async def trades(
-    request: Request,
-    symbol: str,
-    limit: Annotated[int, Query(ge=1, le=MAX_TRADES)] = 100,
-) -> TradesResponse:
-    """The newest counted trades, oldest first. The log keeps seven days."""
-    _known_symbol(request, symbol)
-    rows = await request.app.state.store.recent_trades(symbol, limit)
-    return TradesResponse(symbol=symbol, trades=rows)
-
-
-class TickersResponse(BaseModel):
-    tickers: list[TickerResponse]
-
-
-@router.get("/v1/tickers")
-async def tickers(request: Request) -> TickersResponse:
-    """``/v1/ticker`` for every symbol; one that did not trade in 24 hours is left out."""
-    stats = await _day_stats(request.app.state.store, sorted(request.app.state.symbols))
-    return TickersResponse(tickers=[_ticker(s, stats[s]) for s in sorted(stats)])
-
-
-@router.get("/v1/ticker")
-async def ticker(request: Request, symbol: str) -> TickerResponse:
-    """Last price, 24h change, high, low and volume."""
-    _known_symbol(request, symbol)
-    stats = await _day_stats(request.app.state.store, [symbol])
-    if symbol not in stats:
-        raise HTTPException(404, f"no trades for {symbol} in the last 24 hours")
-    return _ticker(symbol, stats[symbol])
-
-
-async def _day_stats(store: Backend, symbols: Sequence[str]) -> dict[str, DayStats]:
-    end_ms = Timeframe.M1.floor(to_ms(datetime.now(UTC))) + Timeframe.M1.ms
-    return await store.day_stats(symbols, end_ms - Timeframe.D1.ms, end_ms)
-
-
-def _ticker(symbol: str, day: DayStats) -> TickerResponse:
-    change = day.last - day.open
-    return TickerResponse(
-        symbol=symbol,
-        time=day.time,
-        last=day.last,
-        change=change,
-        change_percent=Decimal(format(change / day.open * 100, ".4f")),
-        high=day.high,
-        low=day.low,
-        volume=day.volume,
-        quote_volume=day.quote_volume,
     )
 
 

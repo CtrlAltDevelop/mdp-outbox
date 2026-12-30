@@ -10,13 +10,23 @@ from __future__ import annotations
 import copy
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
+from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
-from mdp.schema import Candle, Trade, roll_up
-from mdp.storage import DayStats
+from mdp.schema import Bar, Candle, Side, Trade, roll_up
+from mdp.storage import DayStats, PriceLevel, TradeFilter, price_levels
 from mdp.timeframes import BASE_TIMEFRAME, Timeframe
 
 type CandleKey = tuple[str, Timeframe, int]
+
+
+def _order(time: datetime, trade_id: str, source: str) -> tuple[datetime, int, str, str]:
+    return (time, len(trade_id), trade_id, source)  # by length first: 9 comes before 10
+
+
+def _trade_order(trade: Trade) -> tuple[datetime, int, str, str]:
+    return _order(trade.ts_exchange, trade.trade_id, trade.source)
 
 
 class _MemoryTransaction:
@@ -100,20 +110,93 @@ class MemoryStore:
         return {s: copy.deepcopy(self.states[s]) for s in symbols if s in self.states}
 
     async def get_candles(
-        self, symbol: str, tf: Timeframe, start_ms: int, end_ms: int, limit: int
+        self,
+        symbol: str,
+        tf: Timeframe,
+        start_ms: int,
+        end_ms: int,
+        limit: int,
+        *,
+        closed_only: bool = False,
+        newest_first: bool = False,
     ) -> list[Candle]:
         rows = sorted(
-            (c for (s, t, time), c in self.candles.items() if s == symbol and t is tf),
+            (
+                c
+                for (s, t, time), c in self.candles.items()
+                if s == symbol
+                and t is tf
+                and start_ms <= time < end_ms
+                and (c.closed or not closed_only)
+            ),
             key=lambda c: c.time,
+            reverse=newest_first,
         )
-        return [c for c in rows if start_ms <= c.time < end_ms][:limit]
+        return rows[:limit]
+
+    async def latest_candles(self, symbols: Sequence[str], tf: Timeframe) -> dict[str, Candle]:
+        found = {s: await self.latest_candle(s, tf) for s in symbols}
+        return {s: c for s, c in found.items() if c is not None}
+
+    async def resample(
+        self,
+        symbol: str,
+        tf: Timeframe,
+        width_ms: int,
+        *,
+        origin_ms: int,
+        start_ms: int,
+        end_ms: int,
+    ) -> list[Bar]:
+        groups: dict[int, list[Candle]] = {}
+        for candle in await self.get_candles(symbol, tf, start_ms, end_ms, len(self.candles)):
+            bucket = candle.time - (candle.time - origin_ms) % width_ms
+            groups.setdefault(bucket, []).append(candle)
+        return [
+            Bar.model_validate(
+                roll_up(tf, parts).model_dump(exclude={"sell_volume", "vwap"})
+                | {"time": bucket, "closed": all(c.closed for c in parts)}
+            )
+            for bucket, parts in groups.items()
+        ]
 
     async def recent_trades(self, symbol: str, limit: int) -> list[Trade]:
+        return await self.get_trades(symbol, TradeFilter(), limit, newest=True)
+
+    async def get_trades(
+        self, symbol: str, where: TradeFilter, limit: int, *, newest: bool = False
+    ) -> list[Trade]:
         rows = sorted(
-            (t for t in self.trades.values() if t.symbol == symbol),
-            key=lambda t: (t.ts_exchange, len(t.trade_id), t.trade_id),
+            (
+                t
+                for t in self.trades.values()
+                if t.symbol == symbol
+                and (where.start_ms is None or t.ts_ms >= where.start_ms)
+                and (where.end_ms is None or t.ts_ms < where.end_ms)
+                and (where.after is None or _trade_order(t) > _order(*where.after))
+                and (where.side is None or t.side is where.side)
+                and (where.min_notional is None or t.price * t.qty >= where.min_notional)
+            ),
+            key=_trade_order,
         )
-        return rows[-limit:]
+        return rows[-limit:] if newest else rows[:limit]
+
+    async def volume_profile(
+        self, symbol: str, start_ms: int, end_ms: int, bins: int
+    ) -> list[PriceLevel]:
+        where = TradeFilter(start_ms=start_ms, end_ms=end_ms)
+        rows = await self.get_trades(symbol, where, len(self.trades))
+        if not rows:
+            return []
+        low, high = min(t.price for t in rows), max(t.price for t in rows)
+        filled: dict[int, tuple[Decimal, Decimal, int]] = {}
+        for t in rows:
+            step = 0 if low == high else int((t.price - low) * bins / (high - low))
+            index = min(step, bins - 1)
+            volume, buys, count = filled.get(index, (Decimal(0), Decimal(0), 0))
+            bought = t.qty if t.side is Side.BUY else Decimal(0)
+            filled[index] = (volume + t.qty, buys + bought, count + 1)
+        return price_levels(low, high, bins, filled)
 
     async def day_stats(
         self, symbols: Sequence[str], start_ms: int, end_ms: int
