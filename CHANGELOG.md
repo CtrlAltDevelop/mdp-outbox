@@ -7,6 +7,13 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
+**Upgrading.** Stop `ingest` and `aggregate`, run `mdp migrate`, then start 0.5.0.
+The migration builds a new unique index over the trade log, which takes a while with
+many millions of trades. REST and WebSocket clients need no change. Going back to
+0.4.1 works on the migrated database.
+
 ### Added
 
 - `GET /v1/candles`: `closed=true`, `order=desc` and `format=ndjson`; every REST
@@ -281,7 +288,8 @@ any `MDP_*` setting.
   whole pipeline on the synthetic source.
 - Benchmarks for aggregator throughput, end-to-end latency and storage.
 
-[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.3...v0.3.0
