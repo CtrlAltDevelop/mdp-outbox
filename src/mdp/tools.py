@@ -72,6 +72,9 @@ def _range(args: argparse.Namespace, default_ms: int) -> tuple[int, int]:
 
 async def export(settings: Settings, args: argparse.Namespace) -> None:
     start, end = _range(args, DAY_MS)
+    if args.what == "trades":
+        # Whole minutes: an import replaces each minute it has trades in.
+        start, end = start - start % 60_000, end + -end % 60_000
     async with database(settings) as store:
         rows: AsyncIterator[Sequence[BaseModel]]
         columns: tuple[str, ...]

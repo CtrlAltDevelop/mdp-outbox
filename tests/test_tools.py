@@ -355,3 +355,26 @@ def test_every_tool_has_a_command() -> None:
     parser = argparse.ArgumentParser()
     tools.add_tools(parser.add_subparsers())
     assert callable(parser.parse_args(["webhook"]).run)
+
+
+async def test_a_trade_export_covers_whole_minutes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A partial first or last minute would replace the full candle on import.
+    store = MemoryStore()
+    await put(store, [], [trade(at(0, 1), trade_id=1), trade(at(1, 59), trade_id=2)])
+
+    @asynccontextmanager
+    async def database(_: Settings) -> AsyncIterator[Store]:
+        yield store
+
+    monkeypatch.setattr(tools, "database", database)
+    args = argparse.Namespace(
+        what="trades",
+        symbol=SYMBOL,
+        format="jsonl",
+        start=to_ms(at(0, 30)),
+        end=to_ms(at(1, 30)),
+    )
+    await tools.export(Settings(), args)
+    assert len(capsys.readouterr().out.splitlines()) == 2
