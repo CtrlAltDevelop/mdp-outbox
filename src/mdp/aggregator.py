@@ -30,11 +30,11 @@ candles are.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
-from decimal import Decimal
+from dataclasses import dataclass, field, replace
+from decimal import Decimal, localcontext
 from typing import Any
 
-from mdp.schema import Candle, Side, Trade
+from mdp.schema import EXACT, Candle, Side, Trade, roll_up
 from mdp.timeframes import BASE_TIMEFRAME, TIMEFRAMES, Timeframe
 
 type OrderKey = tuple[int, int, str, str]
@@ -93,6 +93,10 @@ class CandleBuilder:
             last=key,
         )
 
+    def widened(self, tf: Timeframe) -> CandleBuilder:
+        """The same trades as the first ones of their ``tf`` bucket."""
+        return replace(self, tf=tf, start=tf.floor(self.start))
+
     @property
     def end(self) -> int:
         return self.start + self.tf.ms
@@ -100,7 +104,7 @@ class CandleBuilder:
     def add(self, trade: Trade, key: OrderKey, notional: Decimal) -> None:
         price = trade.price
         # Explicit comparisons rather than max()/min(): this runs once per
-        # trade per timeframe, and the call overhead shows.
+        # trade, and the call overhead shows.
         if price > self.high:
             self.high = price
         elif price < self.low:
@@ -114,6 +118,20 @@ class CandleBuilder:
         if trade.side is Side.BUY and self.buy_volume is not None:
             self.buy_volume += trade.qty
         self.trades += 1
+
+    def merge(self, other: CandleBuilder) -> None:
+        """Fold in the trades of ``other``, whose bucket lies inside this one."""
+        self.high = max(self.high, other.high)
+        self.low = min(self.low, other.low)
+        if other.first < self.first:
+            self.first, self.open = other.first, other.open
+        if other.last >= self.last:
+            self.last, self.close = other.last, other.close
+        self.volume += other.volume
+        self.quote_volume += other.quote_volume
+        if self.buy_volume is not None and other.buy_volume is not None:
+            self.buy_volume += other.buy_volume
+        self.trades += other.trades
 
     def to_state(self) -> dict[str, Any]:
         return {
@@ -244,26 +262,37 @@ class Aggregator:
 
     def apply(self, trades: Iterable[Trade]) -> None:
         """Fold trades that ``observe`` accepted into their open buckets."""
-        # The hot loop: widths are looked up once, not per trade and timeframe.
-        widths = [(tf, tf.ms) for tf in self._timeframes]
-        for trade in trades:
-            state = self._symbols[trade.symbol]
-            ts = trade.ts_ms
-            seen = state.seen.setdefault(ts - ts % _BASE_MS, set())
-            identity = trade.key
-            if identity in seen:
-                continue
-            seen.add(identity)
-            key = _order_key(trade)
-            notional = trade.price * trade.qty
-            for tf, width in widths:
-                bucket = (width, ts - ts % width)
-                builder = state.open.get(bucket)
-                if builder is None:
-                    state.open[bucket] = CandleBuilder.from_trade(trade, tf, key, notional)
+        # The hot loop touches one builder per trade: a batch is folded into its
+        # minutes first, and each minute's part then merged into every timeframe.
+        parts: dict[tuple[str, int], CandleBuilder] = {}
+        with localcontext(EXACT):
+            for trade in trades:
+                ts = trade.ts_ms
+                start = ts - ts % _BASE_MS
+                seen = self._symbols[trade.symbol].seen.setdefault(start, set())
+                identity = trade.key
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                key = _order_key(trade)
+                notional = trade.price * trade.qty
+                part = parts.get((trade.symbol, start))
+                if part is None:
+                    parts[(trade.symbol, start)] = CandleBuilder.from_trade(
+                        trade, BASE_TIMEFRAME, key, notional
+                    )
                 else:
-                    builder.add(trade, key, notional)
-                state.dirty.add(bucket)
+                    part.add(trade, key, notional)
+            for (symbol, start), part in parts.items():
+                state = self._symbols[symbol]
+                for tf in self._timeframes:
+                    bucket = (tf.ms, tf.floor(start))
+                    builder = state.open.get(bucket)
+                    if builder is None:
+                        state.open[bucket] = part.widened(tf)
+                    else:
+                        builder.merge(part)
+                    state.dirty.add(bucket)
 
     def flush(self) -> list[Candle]:
         """Close every bucket the watermark has passed; snapshot what changed.
@@ -336,20 +365,20 @@ class Aggregator:
             # A closed minute takes no more trades: any key inside it will do.
             return (minute.time, 0, "", ""), (minute.time + _BASE_MS - 1, 0, "", "")
 
-        buys = [c.buy_volume for c in minutes if c.buy_volume is not None]
-        start = tf.floor(minutes[0].time)
+        whole = roll_up(tf, minutes)
+        start = whole.time
         state.open[(tf.ms, start)] = CandleBuilder(
             symbol=symbol,
             tf=tf,
             start=start,
-            open=minutes[0].open,
-            high=max(c.high for c in minutes),
-            low=min(c.low for c in minutes),
-            close=minutes[-1].close,
-            volume=sum((c.volume for c in minutes), _NOTHING),
-            quote_volume=sum((c.quote_volume for c in minutes), _NOTHING),
-            buy_volume=sum(buys, _NOTHING) if len(buys) == len(minutes) else None,
-            trades=sum(c.trades for c in minutes),
+            open=whole.open,
+            high=whole.high,
+            low=whole.low,
+            close=whole.close,
+            volume=whole.volume,
+            quote_volume=whole.quote_volume,
+            buy_volume=whole.buy_volume,
+            trades=whole.trades,
             first=keys(minutes[0])[0],
             last=keys(minutes[-1])[1],
         )
