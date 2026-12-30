@@ -7,6 +7,42 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+### Changed
+
+- Faster: a batch is folded into its minutes before the other timeframes (the
+  aggregator alone: about 190,000 to 500,000 trades/s), candles closing together
+  are rebuilt in one query (20 symbols at 00:00 UTC: 170 ms to 18 ms), and repair
+  asks for nearby gaps in one request. Measured locally.
+- `mdp backfill` stores a long range week by week, so a failure keeps what was
+  already loaded.
+- `mdp migrate` replaces the trade log's primary key with a unique index that
+  includes the symbol. Writes to the log wait while it is built.
+
+### Fixed
+
+- Two symbols' trades with the same number and the same timestamp are both
+  counted; one used to be dropped as a duplicate.
+- An engine's Redis stream entry is acknowledged only once its trades are
+  written, so an ingester that dies no longer loses the ones it had queued.
+- A crash during `repair` or `backfill` can no longer leave higher timeframes
+  without the minutes just stored.
+- A trade id with a NUL character or over 512 characters is dead-lettered
+  instead of stalling the aggregator for good.
+- Deeply nested JSON, or an unknown symbol that is not valid text, is
+  dead-lettered instead of crash-looping the ingester.
+- Volumes with more than 28 digits are summed exactly.
+- Backfilling over more than about two months of compressed history no longer
+  fails on Timescale's decompression limit.
+- A failed request during repair keeps the gaps already fetched, and one
+  symbol's error page no longer stops the repair of the others.
+- `MDP_SYMBOLS` entries that are not `BASE-QUOTE` are refused at startup;
+  before, every trade was dead-lettered. Repeated ones count once.
+- SIGTERM ends every process in order, and the ingester writes what it has read;
+  in a container they used to be killed after the grace period.
+- WebSocket: a candle that closes with fewer trades than the subscribe snapshot
+  is delivered, repeating a held subscription works at the limit, and a channel
+  name ending in a newline or a deeply nested frame gets an error.
+
 ## [0.4.1] - 2026-12-27
 
 - Search engines: canonical URL on the published web page.
