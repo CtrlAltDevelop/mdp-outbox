@@ -21,7 +21,7 @@ from mdp.params import (
     parse_time,
     time_range,
 )
-from mdp.schema import Bar, Candle, DecimalStr
+from mdp.schema import EXACT, Bar, Candle, DecimalStr
 from mdp.timeframes import BASE_TIMEFRAME, Timeframe
 
 MAX_BUCKETS = 1_000
@@ -138,7 +138,7 @@ async def summary(
     if not bars:
         raise HTTPException(404, f"no candles for {symbol} in that range")
     [bar] = bars
-    change = bar.close - bar.open
+    change = EXACT.subtract(bar.close, bar.open)
     return SummaryResponse(
         symbol=symbol,
         start=start_ms,
@@ -289,7 +289,7 @@ async def volume_profile(
             high=level.high,
             volume=level.volume,
             buy_volume=level.buy_volume,
-            sell_volume=level.volume - level.buy_volume,
+            sell_volume=EXACT.subtract(level.volume, level.buy_volume),
             trades=level.trades,
         )
         for level in found

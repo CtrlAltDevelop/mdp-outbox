@@ -66,6 +66,8 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
   counted; one used to be dropped as a duplicate.
 - An engine's Redis stream entry is acknowledged only once its trades are
   written, so an ingester that dies no longer loses the ones it had queued.
+- An engine's Redis stream that is quiet for 5 seconds no longer ends the
+  ingester with a timeout.
 - A crash during `repair` or `backfill` can no longer leave higher timeframes
   without the minutes just stored.
 - A trade id with a NUL character or over 512 characters is dead-lettered

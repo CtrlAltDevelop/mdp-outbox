@@ -127,7 +127,7 @@ async def redis_stream_entries(
     group: str = "mdp-ingest",
     consumer: str = "ingest-1",
     field: str = "data",
-    block_ms: int = 5_000,
+    block_ms: int = 1_000,  # under redis-py's 5 s socket timeout, or a quiet engine is an error
 ) -> AsyncIterator[tuple[str, str | None]]:
     """Entry ids and payloads (``None`` where the field is missing), not acknowledged."""
     try:

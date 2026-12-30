@@ -50,6 +50,18 @@ async def until(condition: object, expect: int) -> None:
             await asyncio.sleep(0.01)
 
 
+@pytest.mark.skipif(not REDIS_URL, reason="fakeredis has no socket to time out")
+async def test_a_quiet_engine_does_not_end_the_ingester(redis: aioredis.Redis) -> None:
+    # redis-py gives up on a silent socket after 5 s unless told otherwise.
+    async with aioredis.Redis.from_url(REDIS_URL, socket_timeout=2) as impatient:
+        task = asyncio.create_task(engine_ingest(impatient).run())
+        await asyncio.sleep(2.5)
+        assert not task.done()
+        await publish(redis, 3)
+        await until(lambda: redis.xlen(STREAM), 3)
+        task.cancel()
+
+
 async def test_an_engine_entry_is_acknowledged_only_once_its_trade_is_written(
     redis: aioredis.Redis,
 ) -> None:
