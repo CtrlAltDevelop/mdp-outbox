@@ -20,8 +20,8 @@ click==8.5.1
     # via uvicorn
 colorama==0.4.6 ; sys_platform == 'win32'
     # via pytest
-fakeredis==2.41.0
-fastapi==0.168.3
+fakeredis==2.42.0
+fastapi==0.168.5
     # via mdp-outbox
 h11==0.16.0
     # via
@@ -32,11 +32,11 @@ hiredis==3.5.0
     # via redis
 httpcore==1.0.9
     # via httpx
-httpcore2==2.18.1 ; sys_platform != 'emscripten'
+httpcore2==2.18.2 ; sys_platform != 'emscripten'
     # via httpx2
 httpx==0.29.0
     # via mdp-outbox
-httpx2==2.18.1
+httpx2==2.18.2
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
     # via httpx2
 idna==3.22
@@ -63,9 +63,9 @@ pluggy==1.7.0
     # via pytest
 prometheus-client==0.27.0
     # via mdp-outbox
-psycopg==3.3.10
+psycopg==3.3.11
     # via mdp-outbox
-psycopg-binary==3.3.10 ; implementation_name != 'pypy'
+psycopg-binary==3.3.11 ; implementation_name != 'pypy'
     # via psycopg
 psycopg-pool==3.3.4
     # via mdp-outbox
@@ -78,12 +78,12 @@ pydantic-core==2.50.5
     # via pydantic
 pydantic-settings==2.16.4
     # via mdp-outbox
-pygments==2.21.0
+pygments==2.21.1
     # via pytest
 pytest==9.2.0
     # via pytest-asyncio
 pytest-asyncio==1.5.0
-python-dotenv==1.2.4
+python-dotenv==1.2.5
     # via pydantic-settings
 redis==8.2.1
     # via
@@ -92,7 +92,7 @@ redis==8.2.1
 ruff==0.17.8
 sortedcontainers==2.4.0
     # via fakeredis
-starlette==1.11.1
+starlette==1.11.2
     # via fastapi
 truststore==0.10.5 ; sys_platform != 'emscripten'
     # via
