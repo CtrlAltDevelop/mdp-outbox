@@ -69,6 +69,10 @@ API_CLIENT_REQUESTS = Counter(
 )
 RATE_LIMITED = Counter("mdp_rate_limited_total", "REST requests refused over the rate limit")
 
+WEBHOOK_DELIVERIES = Counter(
+    "mdp_webhook_deliveries_total", "Attempts to post closed candles", ["result"]
+)
+
 GAP_MINUTES = Gauge(
     "mdp_gap_minutes", "Minutes with no candle found by the last repair run", ["symbol"]
 )

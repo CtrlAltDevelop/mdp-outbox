@@ -84,6 +84,12 @@ services:
     command: ["repair"]
     profiles: [repair]
 
+  # Posts closed candles to MDP_WEBHOOK_URL; needs MDP_CANDLE_EVENTS=true.
+  webhook:
+    <<: *pipeline
+    command: ["webhook"]
+    profiles: [webhook]
+
   prometheus:
     image: prom/prometheus:latest
     volumes:

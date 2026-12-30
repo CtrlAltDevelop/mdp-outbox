@@ -58,6 +58,14 @@ CREATE TABLE IF NOT EXISTS aggregator_state (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Closed candles on their way to the `mdp:candles` stream (`MDP_CANDLE_EVENTS`): written
+-- with the candle, deleted once they are in the stream.
+CREATE TABLE IF NOT EXISTS candle_events (
+    id      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    symbol  text   NOT NULL,
+    payload text   NOT NULL
+);
+
 -- One-off data migrations that have already run.
 CREATE TABLE IF NOT EXISTS schema_migrations (
     name       text        PRIMARY KEY,

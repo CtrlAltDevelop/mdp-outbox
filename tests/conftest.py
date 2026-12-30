@@ -58,7 +58,7 @@ async def _fresh_timescale() -> TimescaleStore:
         await migrate(DATABASE_URL)
         _migrated = True
     async with await psycopg.AsyncConnection.connect(DATABASE_URL, autocommit=True) as conn:
-        await conn.execute("TRUNCATE trades, candles, aggregator_state")
+        await conn.execute("TRUNCATE trades, candles, aggregator_state, candle_events")
     return await TimescaleStore.connect(DATABASE_URL, max_size=4)
 
 

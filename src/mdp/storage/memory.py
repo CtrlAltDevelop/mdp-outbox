@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from decimal import Decimal
+from itertools import count
 from typing import Any
 
 from mdp.schema import Bar, Candle, Side, Trade, roll_up
@@ -35,6 +36,7 @@ class _MemoryTransaction:
         self.trades: dict[tuple[str, str, str], Trade] = {}
         self.candles: dict[CandleKey, Candle] = {}
         self.states: dict[str, dict[str, Any]] = {}
+        self.events: list[tuple[str, str]] = []
 
     async def insert_trades(self, trades: Sequence[Trade]) -> list[Trade]:
         fresh: list[Trade] = []
@@ -91,12 +93,17 @@ class _MemoryTransaction:
     async def save_states(self, states: Mapping[str, dict[str, Any]]) -> None:
         self.states.update(copy.deepcopy(dict(states)))
 
+    async def add_events(self, candles: Sequence[Candle]) -> None:
+        self.events += [(c.symbol, c.model_dump_json()) for c in candles]
+
 
 class MemoryStore:
     def __init__(self) -> None:
         self.trades: dict[tuple[str, str, str], Trade] = {}
         self.candles: dict[CandleKey, Candle] = {}
         self.states: dict[str, dict[str, Any]] = {}
+        self.events: dict[int, tuple[str, str]] = {}
+        self._event_ids = count(1)
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[_MemoryTransaction]:
@@ -105,6 +112,7 @@ class MemoryStore:
         self.trades.update(tx.trades)
         self.candles.update(tx.candles)
         self.states.update(tx.states)
+        self.events.update({next(self._event_ids): event for event in tx.events})
 
     async def load_states(self, symbols: Sequence[str]) -> dict[str, dict[str, Any]]:
         return {s: copy.deepcopy(self.states[s]) for s in symbols if s in self.states}
@@ -193,9 +201,9 @@ class MemoryStore:
         for t in rows:
             step = 0 if low == high else int((t.price - low) * bins / (high - low))
             index = min(step, bins - 1)
-            volume, buys, count = filled.get(index, (Decimal(0), Decimal(0), 0))
+            volume, buys, trades = filled.get(index, (Decimal(0), Decimal(0), 0))
             bought = t.qty if t.side is Side.BUY else Decimal(0)
-            filled[index] = (volume + t.qty, buys + bought, count + 1)
+            filled[index] = (volume + t.qty, buys + bought, trades + 1)
         return price_levels(low, high, bins, filled)
 
     async def day_stats(
@@ -246,6 +254,14 @@ class MemoryStore:
     async def rollup(self, symbol: str, tf: Timeframe, start_ms: int, end_ms: int) -> int:
         async with self.transaction() as tx:
             return await tx.rollup(symbol, tf, start_ms, end_ms)
+
+    async def pending_events(self, symbols: Sequence[str], limit: int) -> list[tuple[int, str]]:
+        rows = [(i, payload) for i, (s, payload) in sorted(self.events.items()) if s in symbols]
+        return rows[:limit]
+
+    async def delete_events(self, ids: Sequence[int]) -> None:
+        for i in ids:
+            self.events.pop(i, None)
 
     async def ping(self) -> None:
         return None

@@ -9,6 +9,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from mdp.schema import SYMBOL_PATTERN
+from mdp.timeframes import Timeframe
 
 ENGINE_FIELDS = ("trade_id", "symbol", "price", "qty", "side", "ts")
 _KEY_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -29,6 +30,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     database_url: str = "postgresql://mdp:mdp@localhost:5432/mdp"
     log_level: str = "INFO"
+    log_format: Literal["text", "json"] = "text"
 
     # Canonical symbols this process handles, e.g. "BTC-USDT,ETH-USDT".
     symbols: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["BTC-USDT"])
@@ -64,6 +66,25 @@ class Settings(BaseSettings):
     allowed_lateness_ms: int = Field(default=5_000, ge=0)
     idle_grace_ms: int = Field(default=2_000, ge=0)
     batch_size: int = Field(default=1_000, gt=0)
+
+    candle_events: bool = Field(
+        default=False, description="send closed candles to the mdp:candles stream, at least once"
+    )
+
+    # Storage, applied by `mdp migrate`; unset leaves what is there
+    trade_retention_days: int | None = Field(default=None, ge=1, le=36_500)
+    candle_retention_days: int | None = Field(
+        default=None, ge=0, le=36_500, description="for every timeframe; 0 keeps them for good"
+    )
+
+    # Webhook
+    webhook_url: SecretStr = Field(
+        default=SecretStr(""), description="where `mdp webhook` posts closed candles"
+    )
+    webhook_secret: SecretStr = Field(default=SecretStr(""), description="signs each request")
+    webhook_timeframes: Annotated[list[Timeframe], NoDecode] = Field(
+        default_factory=list, description="e.g. 1h,1d; empty is all"
+    )
 
     # Repair
     repair_source: Literal["binance", "kraken", "coinbase", "bybit", "okx", "bitstamp"] = "binance"
@@ -101,6 +122,20 @@ class Settings(BaseSettings):
     ws_queue_size: int = Field(
         default=256, ge=2, le=100_000, description="frames a client may be behind"
     )
+
+    @field_validator("webhook_url")
+    @classmethod
+    def _http_only(cls, value: SecretStr) -> SecretStr:
+        if value.get_secret_value() and not re.match(r"https?://[^\s/]", value.get_secret_value()):
+            raise ValueError("must be an http(s) URL")
+        return value
+
+    @field_validator("webhook_timeframes", mode="before")
+    @classmethod
+    def _split_timeframes(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",") if part.strip()]
+        return value
 
     @field_validator("api_keys", mode="before")
     @classmethod

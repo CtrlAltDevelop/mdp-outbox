@@ -202,6 +202,16 @@ CROSS JOIN LATERAL (
 WHERE m.open IS NOT NULL
 """
 
+# `ordinality` keeps the ids in the order given.
+_ADD_EVENTS = """
+INSERT INTO candle_events (symbol, payload)
+SELECT symbol, payload FROM unnest(%s::text[], %s::text[]) WITH ORDINALITY AS e(symbol, payload, n)
+ORDER BY n
+"""
+_PENDING_EVENTS = """
+SELECT id, payload FROM candle_events WHERE symbol = ANY(%s) ORDER BY id LIMIT %s
+"""
+
 _SELECT_STATES = "SELECT symbol, state FROM aggregator_state WHERE symbol = ANY(%s)"
 
 
@@ -209,11 +219,25 @@ def schema_sql() -> str:
     return files("mdp.storage").joinpath("schema.sql").read_text(encoding="utf-8")
 
 
-async def migrate(database_url: str) -> None:
+async def migrate(
+    database_url: str, *, trade_days: int | None = None, candle_days: int | None = None
+) -> None:
+    """Create or update the schema, and set how long rows are kept.
+
+    ``None`` leaves a retention policy as it is; 0 keeps the rows for good.
+    """
     async with await AsyncConnection.connect(database_url, autocommit=True) as conn:
         # Bytes, because a script read from a file is not a LiteralString, and
         # psycopg only accepts plain `str` queries that are.
         await conn.execute(schema_sql().encode())
+        async with conn.transaction():
+            for table, days in (("trades", trade_days), ("candles", candle_days)):
+                if days is None:
+                    continue
+                await conn.execute("SELECT remove_retention_policy(%s, if_exists => true)", [table])
+                if days:
+                    keep = timedelta(days=days)
+                    await conn.execute("SELECT add_retention_policy(%s, %s)", (table, keep))
 
 
 class _TimescaleTransaction:
@@ -322,6 +346,12 @@ class _TimescaleTransaction:
         # In symbol order, so two writers lock the rows in the same order.
         symbols = sorted(states)
         await self._conn.execute(_SAVE_STATES, (symbols, [Jsonb(states[s]) for s in symbols]))
+
+    async def add_events(self, candles: Sequence[Candle]) -> None:
+        if candles:
+            await self._conn.execute(
+                _ADD_EVENTS, ([c.symbol for c in candles], [c.model_dump_json() for c in candles])
+            )
 
 
 def _fields(row: tuple[Any, ...]) -> dict[str, Any]:
@@ -502,6 +532,15 @@ class TimescaleStore:
     async def rollup(self, symbol: str, tf: Timeframe, start_ms: int, end_ms: int) -> int:
         async with self.transaction() as tx:
             return await tx.rollup(symbol, tf, start_ms, end_ms)
+
+    async def pending_events(self, symbols: Sequence[str], limit: int) -> list[tuple[int, str]]:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(_PENDING_EVENTS, (list(symbols), limit))
+            return [(row[0], row[1]) for row in await cur.fetchall()]
+
+    async def delete_events(self, ids: Sequence[int]) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute("DELETE FROM candle_events WHERE id = ANY(%s)", (list(ids),))
 
     async def ping(self) -> None:
         async with self._pool.connection() as conn:
