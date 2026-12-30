@@ -2,25 +2,34 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
 
 from mdp.backfill import (
     Backfiller,
     BinanceKlines,
     KrakenKlines,
+    RepairReport,
     contiguous,
     parse_binance_klines,
     parse_kraken_ohlc,
+    repair_forever,
 )
 from mdp.schema import Candle
 from mdp.storage import Store
+from mdp.storage.memory import MemoryStore
+from mdp.storage.timescale import TimescaleStore
 from mdp.timeframes import Timeframe, to_ms
+from tests.conftest import DATABASE_URL
 from tests.helpers import at
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -199,3 +208,125 @@ async def test_backfill_without_a_checkpoint_uses_a_margin_behind_now(store: Sto
     written = await backfiller.backfill("BTC-USDT", to_ms(at(0)), to_ms(at(30)))
 
     assert written == 3  # settled before 10:03, two minutes behind 10:05:30
+
+
+class GappyVenue(FakeVenue):
+    """Answers for some minutes and fails for the rest."""
+
+    def __init__(self, fails_from: int, error: Exception) -> None:
+        super().__init__()
+        self.fails_from = to_ms(at(fails_from))
+        self.error = error
+
+    async def klines(self, symbol: str, start_ms: int, end_ms: int) -> list[Candle]:
+        if start_ms >= self.fails_from:
+            raise self.error
+        return await super().klines(symbol, start_ms, end_ms)
+
+
+async def test_a_failed_request_does_not_discard_the_gaps_already_fetched(store: Store) -> None:
+    await seed(store, [0, 1, 2, 5, 6, 8, 9], watermark=to_ms(at(10, 5)))
+    venue = GappyVenue(7, httpx.ConnectError("rate limited"))
+
+    with pytest.raises(httpx.ConnectError):
+        await Backfiller(store, venue).repair("BTC-USDT", lookback_ms=60 * 60_000)
+
+    minutes = await store.get_candles("BTC-USDT", M1, to_ms(at(0)), to_ms(at(10)), 100)
+    assert [c.time for c in minutes] == [to_ms(at(m)) for m in (0, 1, 2, 3, 4, 5, 6, 8, 9)]
+    [first] = await store.get_candles("BTC-USDT", Timeframe.M5, to_ms(at(0)), to_ms(at(5)), 10)
+    assert first.trades == 2 + 2 + 2 + 9 + 9
+
+
+async def test_one_symbols_garbled_reply_does_not_stop_the_others() -> None:
+    asked: list[str] = []
+
+    class Garbled(Backfiller):
+        async def repair(self, symbol: str, lookback_ms: int) -> RepairReport:
+            asked.append(symbol)
+            if len(asked) > 2:
+                raise asyncio.CancelledError
+            raise json.JSONDecodeError("an HTML error page", "<html>", 0)
+
+    with pytest.raises(asyncio.CancelledError):
+        await repair_forever(
+            Garbled(MemoryStore(), FakeVenue()),
+            ["BTC-USDT", "ETH-USDT"],
+            lookback_ms=1,
+            interval_s=0,
+        )
+
+    assert asked == ["BTC-USDT", "ETH-USDT", "BTC-USDT"]
+
+
+async def test_a_crash_never_leaves_minutes_without_their_higher_candles() -> None:
+    """Otherwise nothing would rebuild them: the minutes are no longer missing."""
+
+    async def crash(*_: object) -> int:
+        raise ConnectionError("killed before the rollups")
+
+    class Crashing(MemoryStore):
+        @asynccontextmanager
+        async def transaction(self) -> AsyncIterator[Any]:
+            async with super().transaction() as tx:
+                if hasattr(tx, "rollup"):
+                    tx.rollup = crash  # type: ignore[method-assign, assignment]
+                yield tx
+
+        rollup = crash  # type: ignore[assignment]
+
+    store = Crashing()
+    backfiller = Backfiller(store, FakeVenue(), clock_ms=lambda: to_ms(at(59)))
+
+    with pytest.raises(ConnectionError):
+        await backfiller.backfill("BTC-USDT", to_ms(at(0)), to_ms(at(10)))
+
+    assert store.candles == {}
+
+
+async def test_nearby_gaps_share_a_request_but_only_missing_minutes_are_written(
+    store: Store,
+) -> None:
+    await seed(store, [0, 1, 2, 5, 6, 8, 9], watermark=to_ms(at(10, 5)))
+
+    class Paged(FakeVenue):
+        PAGE = 300
+
+    venue = Paged()
+    report = await Backfiller(store, venue).repair("BTC-USDT", lookback_ms=60 * 60_000)
+
+    assert venue.requests == [(to_ms(at(3)), to_ms(at(8)))]
+    assert (report.missing, report.repaired) == (3, 3)
+    minutes = await store.get_candles("BTC-USDT", M1, to_ms(at(0)), to_ms(at(10)), 100)
+    assert [c.trades for c in minutes] == [2, 2, 2, 9, 9, 2, 2, 9, 2, 2]
+
+
+class EveryMinute:
+    """A venue with a kline for every minute there ever was."""
+
+    name = "every"
+
+    def __init__(self, price: str) -> None:
+        self.price = price
+
+    async def klines(self, symbol: str, start_ms: int, end_ms: int) -> list[Candle]:
+        first = minute(0, self.price)
+        return [first.model_copy(update={"time": time}) for time in range(start_ms, end_ms, 60_000)]
+
+
+@pytest.mark.timescale
+async def test_a_long_backfill_overwrites_compressed_history(timescale: TimescaleStore) -> None:
+    """Timescale refuses to decompress more than 100,000 rows in one transaction."""
+    days = 75
+    end = to_ms(at(0))
+    start = end - days * 86_400_000
+    first = await Backfiller(timescale, EveryMinute("100")).backfill("BTC-USDT", start, end)
+    async with await psycopg.AsyncConnection.connect(DATABASE_URL, autocommit=True) as conn:
+        await conn.execute("SELECT compress_chunk(c) FROM show_chunks('candles') c")
+
+    second = await Backfiller(timescale, EveryMinute("200")).backfill("BTC-USDT", start, end)
+
+    assert first == second == days * 1440
+    for tf in (M1, Timeframe.D1):
+        newest = await timescale.latest_candle("BTC-USDT", tf)
+        assert newest is not None
+        assert newest.close == Decimal(200)

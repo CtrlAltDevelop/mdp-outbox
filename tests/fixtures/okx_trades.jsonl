@@ -1,0 +1,9 @@
+{"event":"notice","msg":"WebSocket port 8443 will be retired soon. Please migrate to port 443.","code":"64010"}
+{"arg":{"channel":"trades-all","instId":"BTC-USDT"},"data":[{"instId":"BTC-USDT","tradeId":"1113891419","px":"48657.8","sz":"0.0001","side":"buy","ts":"1798624380436","source":"0"}]}
+{"arg":{"channel":"trades-all","instId":"BTC-USDT"},"data":[{"instId":"BTC-USDT","tradeId":"1113891420","px":"48657.8","sz":"0.0001","side":"buy","ts":"1798624380436","source":"0"}]}
+{"arg":{"channel":"trades-all","instId":"BTC-USDT"},"data":[{"instId":"BTC-USDT","tradeId":"1113891421","px":"48657.8","sz":"0.0001","side":"buy","ts":"1798624380436","source":"0"}]}
+{"arg":{"channel":"trades-all","instId":"BTC-USDT"},"data":[{"instId":"BTC-USDT","tradeId":"1113891422","px":"48657.8","sz":"0.00055969","side":"buy","ts":"1798624380436","source":"0"}]}
+{"event":"subscribe","arg":{"channel":"trades-all","instId":"BTC-USDT"}}
+{"event":"error","msg":"Subscribe failed, wrong URL or channel:trades-all,instId:NOPE-USDT doesn't exist. Please use the correct URL, channel and parameters referring to API document.","code":"60018"}
+pong
+{"arg":{"channel":"trades-all","instId":"BTC-USDT"},"data":[{"instId":"BTC-USDT","tradeId":"1113891423","px":"48657.7","sz":"0.00034265","side":"sell","ts":"1798624383781","source":"0"}]}

@@ -28,8 +28,8 @@ WebSocket. Built on asyncio, Redis Streams, TimescaleDB and FastAPI.
   log, snapshot upserts and a checkpoint, all committed in one transaction.
 - **Restart without loss**: consumer-group offsets, orphan claiming, and open
   candles rebuilt from the checkpoint in the database.
-- **Adapters** for Binance, Kraken and Coinbase public WebSockets (reconnect with backoff
-  and full jitter, heartbeat watchdog) and for any matching engine that
+- **Adapters** for Binance, Kraken, Coinbase, Bybit, OKX and Bitstamp public
+  WebSockets (reconnect with backoff and full jitter, heartbeat watchdog) and for any matching engine that
   publishes JSON over WebSocket or a Redis stream.
 - **Gap detection and repair** from the exchanges' REST klines.
 - **One Redis subscription per channel** fanned out in-process to any number of
@@ -98,7 +98,7 @@ Host ports can be moved with `MDP_API_PORT`, `MDP_GRAFANA_PORT` and
 and set:
 
 ```bash
-MDP_SOURCE=binance            # or kraken, coinbase, bybit
+MDP_SOURCE=binance            # or kraken, coinbase, bybit, okx, bitstamp
 MDP_SYMBOLS=BTC-USDT,ETH-USDT # Kraken, Coinbase: BTC-USD,ETH-USD
 ```
 
@@ -180,7 +180,7 @@ Every adapter produces this, and it is what travels through the stream.
 - A minute with no trades has no candle (see ADR 0005).
 
 In TimescaleDB, `candles` is a hypertable keyed on `(symbol, tf, bucket)`,
-`trades` is the deduplicating trade log keyed on `(source, trade_id, ts)` and
+`trades` is the deduplicating trade log keyed on `(source, symbol, trade_id, ts)` and
 kept for seven days, and `aggregator_state` is the per-symbol checkpoint. See
 [`src/mdp/storage/schema.sql`](src/mdp/storage/schema.sql).
 
@@ -196,7 +196,7 @@ Binance trade ids now carry the symbol, so the two would not deduplicate.
 
 ## API
 
-**API key (optional).** With `MDP_API_KEY` set (ASCII), every `/v1` request
+**API key (optional).** With `MDP_API_KEY` set (ASCII), every `/v1` and `/udf` request
 needs it: REST in the `X-API-Key` header (401 otherwise); the WebSocket in the
 same header or, from a browser, which cannot set one, as the first message
 `{"op": "auth", "key": "..."}`, answered with `{"op": "authenticated"}`. A wrong
@@ -205,10 +205,25 @@ accepted in the URL, so it stays out of access logs. `/healthz`, `/readyz`,
 `/metrics/` and `/docs` stay open. It is a shared secret, not TLS: without TLS
 in front, it travels in clear text.
 
+**Several keys.** `MDP_API_KEYS=web:key1,bot:key2` accepts more keys beside `MDP_API_KEY`.
+Requests are counted by name in `mdp_api_client_requests_total`, and a key can be replaced
+without touching the others: add the new one, move the client, remove the old one.
+
+**Rate limit (optional).** `MDP_RATE_LIMIT=600` allows each key, or each address when no key is
+set, that many REST requests a minute; more get a 429 with `Retry-After`. The count is in
+Redis, so all API processes share it, and nobody is limited while Redis is down. Behind a
+proxy, set uvicorn's `FORWARDED_ALLOW_IPS`, or every client has the proxy's address.
+
+**Live connections (optional).** `MDP_WS_MAX_CLIENTS` caps WebSockets and event streams per
+process. `MDP_WS_ORIGINS` lists the sites whose pages may open a WebSocket; clients that are not
+browsers send no origin and are not affected.
+
+**Compression (optional).** `MDP_GZIP=true` compresses REST answers for clients that accept it.
+
 **CORS (optional).** `MDP_CORS_ORIGINS` is a comma-separated list of browser
 origins allowed to call the REST API; empty, the default, sends no CORS headers.
-It does not restrict WebSockets, which browsers do not subject to CORS: use the
-API key for that.
+It does not restrict WebSockets, which browsers do not subject to CORS: use
+`MDP_WS_ORIGINS` or the API key for that.
 
 
 ### `GET /v1/candles`
@@ -222,7 +237,9 @@ API key for that.
 | `limit` | optional | 1 to 5000, default 1000 |
 | `fill` | optional | `flat` fills holes; off by default |
 | `cursor` | optional | `next_cursor` of the previous page; replaces `from` |
-| `format` | optional | `json` (default) or `csv` |
+| `format` | optional | `json` (default), `csv` or `ndjson` (one candle a line) |
+| `closed` | optional | `true` leaves out candles that can still change |
+| `order` | optional | `asc` (default) or `desc`, newest first; `from` is then open unless given, and `cursor` replaces `to` |
 
 With `fill=flat`, a bucket with no candle gets one at the previous close with
 zero volume and `trades: 0`, and the response lists those in `filled` (epoch
@@ -241,10 +258,58 @@ curl 'http://localhost:8000/v1/candles?symbol=BTC-USDT&tf=5m&from=2026-09-26T00:
 
 When the range holds more than `limit` candles the response has a
 `next_cursor`: repeat the request with it as `cursor` until it is `null`. With
-`format=csv` the cursor is in the `X-Next-Cursor` header instead.
+`format=csv` or `ndjson` the cursor is in the `X-Next-Cursor` header instead.
+
+Every REST answer has an `ETag`. Send it back as `If-None-Match` and an unchanged
+answer comes as an empty 304.
 
 It returns 404 for a symbol this deployment does not serve, and 422 for a bad
 timeframe or range.
+
+### `GET /v1/candles/latest`
+
+`?tf=1m&symbols=BTC-USDT,ETH-USDT`: the current candle of each symbol in one request,
+as `{"tf": "1m", "candles": {"BTC-USDT": {...}}}`. Without `symbols`, all of them.
+
+### `GET /v1/resample`
+
+`?symbol=BTC-USDT&interval=6h`: candles of any width in minutes, hours, days or weeks
+(`3m`, `45m`, `6h`, `1w`; at most `366d`), made from the stored ones at read time. Weeks
+start on Monday and everything else counts from the epoch, in UTC. Buckets are whole:
+the ones that open between `from` and `to`. `limit` (default 500) sets how far back
+`from` is by default; a range holds at most 1000 buckets.
+
+### `GET /v1/summary`
+
+`?symbol=BTC-USDT&from=...&to=...`: a range as one bar, with its `change` and the volume-weighted
+average price since `from` in `bar.vwap`. The last 24 hours by default, at most 366 days.
+
+### `GET /v1/indicators`
+
+`?symbol=BTC-USDT&tf=1h&name=sma:20&name=macd`: indicators at the newest `limit` candles
+(default 200, at most 1000) before `to`. Repeat `name`, up to ten times.
+
+| `name` | | Lines |
+| --- | --- | --- |
+| `sma:20`, `ema:20` | moving averages of the close | one |
+| `rsi:14`, `atr:14` | with Wilder's smoothing | one |
+| `vwap:20` | volume-weighted price over the last 20 candles | one |
+| `bb:20:2` | Bollinger bands | `bb:20:2`, `...:upper`, `...:lower` |
+| `macd:12:26:9` | | `macd:12:26:9`, `...:signal`, `...:histogram` |
+
+The numbers shown are the defaults and may be left out. A value is `null` until there is
+enough history; smoothed ones are started five periods earlier than the first one returned.
+
+### `GET /v1/volume-profile`
+
+`?symbol=BTC-USDT&bins=24`: volume by price over the logged trades, in up to 200 equal steps,
+with the taker's side and the busiest step as `point_of_control`. The last hour by default, at
+most 24 hours. Minutes that a repair recovered as candles have no trades to count.
+
+### `GET /v1/gaps`
+
+`?symbol=BTC-USDT&from=...`: ranges of minutes without a candle, `start` inclusive and `end`
+exclusive. The last 24 hours by default, at most 31 days. A quiet minute is one too (ADR 0005).
 
 ### `GET /v1/ticker`
 
@@ -256,18 +321,24 @@ timeframe or range.
 
 `change` is measured from the open of the first candle in the window (less than
 24 hours back if history is shorter); `time` is the newest candle's. 404 for an
-unknown symbol, or when nothing traded in the window.
+unknown symbol, or when nothing traded in the window. `window=1h` (up to `7d`) replaces the
+24 hours.
 
 ### `GET /v1/tickers`
 
 `{"tickers": [...]}`: the above for every symbol, leaving out any that did not
-trade in the window.
+trade in the window. `window` works here too, `sort` (`change_percent`, `volume` or
+`quote_volume`) puts the largest first and `limit` keeps the top ones.
 
 ### `GET /v1/trades`
 
 `?symbol=BTC-USDT&limit=100` (at most 1000): the newest counted trades, oldest
 first, as `{"symbol": ..., "trades": [...]}`. Late trades are not among them,
 and the log keeps seven days.
+
+`side=buy` and `min_notional=100000` (price times quantity) keep only matching trades. With
+`from`, and optionally `to`, it pages forward through the log instead: repeat the request with
+`next_cursor` as `cursor`, and the same `to` and filters, until it is `null`.
 
 ### `GET /v1/symbols`
 
@@ -278,10 +349,23 @@ can discover what to ask for.
 {"symbols": ["BTC-USDT"], "timeframes": ["1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d"]}
 ```
 
+### TradingView
+
+`/udf` speaks TradingView's Universal Data Feed protocol: give their charting library
+`new Datafeeds.UDFCompatibleDatafeed("http://localhost:8000/udf")`. It serves 1 minute to 1
+week. An API key applies here too, so with one set, a proxy must add the header.
+
+### `GET /v1/stream`
+
+`?channel=candles:BTC-USDT:1m&channel=trades:BTC-USDT`: the frames of the WebSocket below as
+server-sent events, for `curl -N`, serverless functions or an `EventSource`. Each starts with
+the current candle, and a comment every 15 seconds keeps proxies from closing it. It takes
+`closed_only` and `throttle_ms` too. An `EventSource` cannot send an API key.
+
 ### WebSocket `/v1/ws`
 
 Channels are named `candles:{symbol}:{tf}` or `trades:{symbol}`. A client may
-hold up to 50. A `trades:` frame's `data` is an array: the trades newly counted
+hold up to 50 (`MDP_WS_MAX_CHANNELS`). A `trades:` frame's `data` is an array: the trades newly counted
 in one batch. It has no snapshot and is at most once; use `GET /v1/trades` to
 catch up.
 
@@ -296,6 +380,25 @@ catch up.
 {"op": "error", "channel": "candles:DOGE-USDT:1m", "error": "unknown channel"}
 ```
 
+`*` stands for every symbol, and `channels` takes several at once: all of them or, if one is
+refused, none. The reply then lists them in `channels`.
+
+```jsonc
+{"op": "subscribe", "channels": ["candles:*:1m", "candles:BTC-USDT:1h"]}
+{"op": "subscriptions"} // {"op": "subscriptions", "channels": [...]}: what you hold
+{"op": "ping"}          // {"op": "pong", "time": 1790446152678}: server time in ms
+```
+
+Candle subscriptions take three options:
+
+| Option | |
+| --- | --- |
+| `"history": 200` | sends the newest closed candles first, in one frame `{"channel": ..., "history": [...]}`; at most 5000 over all channels of the request |
+| `"closed_only": true` | sends a candle only once it closes, and no current one on subscribing |
+| `"throttle_ms": 1000` | sends an open candle at most this often (100 to 60000), always the newest; a closing one is never delayed |
+
+Subscribing again to a channel changes its options.
+
 On subscribing, after the `subscribed` reply, the server sends the current
 candle (same frame as a live update) if the channel has one: an open one, or the
 one for the present bucket. It never follows a newer live update; when one gets
@@ -303,13 +406,14 @@ there first, the snapshot is skipped.
 
 The recommended client flow is to load history over REST, subscribe, then
 replace or append by `time`. A client that falls more than 256 frames behind
-is closed with code 1013, and should reconnect and reload.
+(`MDP_WS_QUEUE_SIZE`) is closed with code 1013, and should reconnect and reload.
 
 ### Health and metrics
 
 - `GET /healthz`: liveness, always `{"status": "ok"}` while the process runs.
 - `GET /readyz`: readiness, pinging Redis and the database; 503 if either fails.
-- `GET /metrics/`: Prometheus metrics for the API process. The ingest,
+- `GET /metrics/`: Prometheus metrics for the API process, with the count and time of
+  requests by route. The ingest,
   aggregate and repair workers serve theirs on `MDP_METRICS_PORT` (9100).
 
 ## Using it with `ohlcv_chart`
@@ -377,6 +481,32 @@ limitations for what its history lacks.
 map by dropping the dash (`BTC-USDT` is `BTCUSDT`). Its history has no trade
 count (stored as 0) and no taker side.
 
+## OKX and Bitstamp
+
+`MDP_SOURCE=okx` follows the public spot `trades-all` channel and `MDP_REPAIR_SOURCE=okx` uses
+`/api/v5/market/history-candles`. Symbols are OKX instrument ids, e.g. `BTC-USDT`.
+
+`MDP_SOURCE=bitstamp` follows the public `live_trades` channels and
+`MDP_REPAIR_SOURCE=bitstamp` uses `/api/v2/ohlc`. `BTC-USD` is `btcusd` there. Bitstamp does not
+report a pair that does not exist: it just never trades.
+
+Neither needs a key. The history of both has no trade count (stored as 0) and no taker side, and
+Bitstamp's has no quote volume, so `quote_volume` is approximated as for Coinbase.
+
+## Adjusting a source
+
+- **Another address.** `MDP_SOURCE_URL` (WebSocket) and `MDP_REPAIR_URL` (REST) replace the
+  venue's address, e.g. for a regional site: `MDP_SOURCE_URL=wss://stream.binance.us:9443/stream`
+  with `MDP_REPAIR_URL=https://api.binance.us`.
+- **Another name.** `MDP_SYMBOL_ALIASES=BTC-USDT=BTC-USD` follows, repairs and backfills the
+  venue's `BTC-USD` and stores it as `BTC-USDT`. Set it for every process.
+- **Bad prints.** `MDP_MAX_PRICE_JUMP_PCT=20` dead-letters a trade priced more than 20% away from
+  the last one, with the reason `outlier`, so that it cannot mark a candle's high or low. Ten in a
+  row that agree with each other are taken for a real move: from then on they are accepted, and
+  `mdp dlq replay --reason outlier` brings back the others while their minute is still open.
+- **Rate limits.** `repair` and `backfill` repeat a request up to `MDP_REPAIR_RETRIES` (3) times
+  after a 429, a server error or a lost connection, waiting as `Retry-After` says.
+
 ## The matching engine adapter
 
 `MDP_SOURCE=engine` reads trade events from an engine over WebSocket
@@ -389,17 +519,27 @@ The default format expects integer ticks and lots:
 ```
 
 `MDP_ENGINE_PRICE_SCALE` and `MDP_ENGINE_QTY_SCALE` give the implied decimal
-places. Field names and the timestamp unit are configurable in
-`EngineFormat`. Events of any other `type` (order accepted, order cancelled)
-are skipped, so the adapter can read the engine's whole event stream.
+places. An engine that names things differently needs no code:
+`MDP_ENGINE_FIELDS=price=px,qty=sz,side=aggressor` (also `trade_id`, `symbol`, `ts`) and
+`MDP_ENGINE_TS_UNIT` (`s`, `ms`, `us`, `ns` or `iso`). Events of any other `type`
+(order accepted, order cancelled) are skipped, so the adapter can read the engine's
+whole event stream.
 
 ## Operating it
 
 - **Status** at a glance: `mdp status` prints, per configured symbol, the last
   checkpointed watermark, stream lag and pending entries, missing minutes within
   `MDP_REPAIR_LOOKBACK_MINUTES`, and dead-letter counts by reason.
+- **Check** for cron and probes: `mdp check` exits 1 and says why if a symbol's
+  watermark is over 5 minutes behind (`--max-age`), over 10,000 stream entries are
+  unread (`--max-lag`), or, if given, over `--max-missing` minutes are missing.
+- **Watch** live frames: `mdp tail 'candles:*:1m' trades:BTC-USDT`.
+- **Gaps**: `mdp gaps [SYMBOL] [--from T] [--to T]` lists the missing ranges.
+- **Verify** that the higher timeframes follow from the stored minutes:
+  `mdp verify [SYMBOL] [--from T] [--to T]`, by default the last week. It exits 1 if
+  one differs; `--fix` rebuilds it.
 - **Dead letters** are in the `mdp:dlq` stream, each with a `reason`
-  (`malformed`, `unknown_symbol`, `future`, `late`), `stage`, `source`,
+  (`malformed`, `unknown_symbol`, `future`, `outlier`, `late`), `stage`, `source`,
   `detail` and the original `payload`:
   `mdp dlq list [--reason R] [--limit N]`.
 - **Purge** what will not be replayed: `mdp dlq purge --reason late`,
@@ -413,7 +553,12 @@ are skipped, so the adapter can read the engine's whole event stream.
 - **Backfill** a range from the exchange, overwriting what is there:
   `mdp backfill BTC-USDT 2026-09-01T00:00:00Z 2026-09-02T00:00:00Z`.
 - **Repair once**: `mdp repair --once` prints, for each symbol, what was
-  missing and what was recovered.
+  missing and what was recovered, and exits 1 if a symbol failed.
+- **Retention**: trades are kept for 7 days and candles for good.
+  `MDP_TRADE_RETENTION_DAYS` and `MDP_CANDLE_RETENTION_DAYS` (all timeframes alike;
+  0 is for good) change that at the next `mdp migrate`; left unset, they change
+  nothing. Rows past the limit are deleted for good.
+- **Logs** as one JSON object a line: `MDP_LOG_FORMAT=json`.
 - **Scaling out**: run one aggregator per group of symbols, each with its own
   `MDP_SYMBOLS` and `MDP_CONSUMER`. A symbol must belong to exactly one
   (ADR 0003).
@@ -422,6 +567,49 @@ The Grafana dashboard covers ingest and aggregation throughput,
 trade-to-publish latency (p50 and p99), watermark delay, stream backlog,
 reconnects, dead letters by reason, duplicates, missing and repaired minutes,
 and WebSocket clients and frames.
+
+### Moving data in and out
+
+```bash
+mdp export candles BTC-USDT --tf 1h --from 2026-09-01 --to 2026-10-01 > candles.csv
+mdp export trades BTC-USDT --format ndjson > trades.ndjson   # the last day
+mdp import candles candles_1m.csv
+mdp import trades recorded.csv --symbol BTC-USDT
+```
+
+Files are CSV with a header, or JSON lines, with the field names of the
+[schema](#schema). Only closed candles are exported. `import candles` takes 1m candles;
+`import trades` makes them from a recording sorted by time, by the rules of the live
+path. Both replace the minutes they cover and rebuild the higher timeframes, so a
+minute the recording holds only a part of is replaced by that part. Minutes the
+aggregator has not closed yet are skipped. Imported trades do not enter the trade log.
+
+### Closed candles as events
+
+Pub/sub drops what nobody is listening to. With `MDP_CANDLE_EVENTS=true`, the aggregator
+also adds every candle it closes to the Redis stream `mdp:candles` (one field, `data`: the
+candle as JSON; the last 100,000 or so are kept). It queues them in the transaction that
+writes the candles, so a crash loses none; it can repeat some, which `symbol`, `tf` and
+`time` tell apart. Candles from `repair`, `backfill` and `import` are not events.
+
+`mdp webhook` (`docker compose --profile webhook up`) posts them to `MDP_WEBHOOK_URL` as
+`{"candles": [...]}`, in order, up to 100 at a time, and only those in
+`MDP_WEBHOOK_TIMEFRAMES` if it is set. Any answer but a 2xx is tried again after 1 s,
+then 2 s, up to a minute, and nothing later is sent before it. With `MDP_WEBHOOK_SECRET`
+set, `X-MDP-Signature` is `sha256=` and the hex HMAC-SHA256 of
+`{X-MDP-Timestamp}.{body}`; refuse old timestamps to stop replays. Run one.
+
+### Upgrading to 0.5
+
+1. Stop `ingest` and `aggregate`. The trades of an exchange's feed are not received
+   meanwhile; `mdp repair` fills those minutes.
+2. Run `mdp migrate` with the new version. It builds a unique index over the trade log,
+   which takes a while if there are many millions of trades, then drops the old primary
+   key.
+3. Start everything on the new version.
+
+Clients need no change. Going back to 0.4.1 works on the migrated database, without
+restoring anything; only its fix for two symbols sharing a trade number is lost.
 
 ## Performance
 
@@ -481,8 +669,8 @@ What the suite pins down:
   followed by a restart under a new consumer name, gives the same candles as
   an uninterrupted run. A restart in the middle of a minute closes that minute
   correctly.
-- Adapter contract tests replay frames recorded from the live Binance and
-  Kraken feeds and REST APIs, and from Coinbase's. Nothing in the suite touches the network.
+- Adapter contract tests replay frames recorded from the exchanges' live feeds
+  and REST APIs. Nothing in the suite touches the network.
 - The reconnect loop's backoff, resubscription and silence watchdog; the
   hub's shared subscriptions and slow-client cut-off; the REST and WebSocket
   APIs.
@@ -521,8 +709,8 @@ What the suite pins down:
   minutes. The synthetic and engine sources have no history to repair from.
 - **Pub/sub is fire-and-forget.** A WebSocket client can miss updates during a
   Redis blip, including a candle's closing snapshot. The next update corrects
-  an open candle, and REST has the closed one.
-- **No TLS** on the API, authentication is one optional shared key, and the
+  an open candle, and REST and `mdp:candles` have the closed one.
+- **No TLS** on the API, authentication is by optional shared keys, and the
   compose file's credentials are demo values. Put it behind a gateway before
   exposing it.
 
@@ -533,13 +721,20 @@ src/mdp/
   schema.py         Trade and Candle, the two wire shapes
   timeframes.py     bucket arithmetic in epoch milliseconds
   normalizer.py     validation, dedup window, rejection reasons
-  sources/          Binance, Kraken, Coinbase, matching engine, synthetic; the reconnecting feed
+  sources/          one module per venue, matching engine, synthetic; the reconnecting feed
   ingest.py         source to Redis stream
   aggregator.py     the stateful, I/O-free candle aggregator
   aggregation.py    the service around it: read, transact, publish, acknowledge
   storage/          the Store protocol, TimescaleDB and in-memory stores, schema.sql
   hub.py, api.py    WebSocket fan-out, REST, health
   backfill.py       klines clients, gap detection and repair
+  klines.py         more klines clients, aliases and retries
+  analytics.py      latest, resample, summary, gaps, indicators, volume profile
+  market.py         trades and tickers
+  udf.py, sse.py    the TradingView feed and server-sent events
+  access.py         keys, rate limit
+  tools.py          export, import, verify, gaps, tail, check
+  webhook.py        closed candles to an HTTP endpoint
   metrics.py        Prometheus metrics
   cli.py            the mdp command
 bench/              throughput, latency and storage benchmarks

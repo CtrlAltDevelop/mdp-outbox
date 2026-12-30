@@ -21,14 +21,21 @@ services before opening a pull request that touches storage or streams.
 make check      # ruff check, ruff format --check, mypy --strict, pytest
 ```
 
-CI runs the same checks on pull requests to main, and a pull request that fails one will
-not be merged until it passes.
+CI runs the tests on pull requests to main, and nothing on any other branch or push.
+A pull request that fails them will not be merged until it passes; lint and types are
+yours to run.
 
-If you changed dependencies, regenerate the file CI installs from:
+If you changed dependencies, bring the exported file in line with `uv.lock`:
 
 ```bash
 make requirements
 ```
+
+## Releasing
+
+Publishing a GitHub release on a commit of `main`, with a tag `vX.Y.Z` that matches the
+version in `pyproject.toml`, uploads the package to PyPI and then deploys the web page.
+A tag alone deploys nothing, and a release from any other branch fails before it builds.
 
 ## What makes a change easy to accept
 

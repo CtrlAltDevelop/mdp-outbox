@@ -4,6 +4,7 @@
   folded by one aggregator in order, so the symbol is the unit of partitioning.
 * ``mdp:dlq`` — one dead-letter stream for everything refused, with the
   reason, the stage that refused it and the original payload.
+* ``mdp:candles`` — closed candles, at least once, if ``MDP_CANDLE_EVENTS`` is on.
 * ``candles:{symbol}:{tf}`` — a pub/sub channel of candle snapshots. Pub/sub
   rather than a stream because every message is a whole snapshot: a client that
   misses one is corrected by the next, and history lives in the database.
@@ -22,6 +23,7 @@ from mdp.schema import Trade
 from mdp.timeframes import Timeframe
 
 DLQ_STREAM = "mdp:dlq"
+CANDLES_STREAM = "mdp:candles"
 CANDLE_CHANNEL_PREFIX = "candles:"
 TRADE_CHANNEL_PREFIX = "trades:"
 
@@ -53,12 +55,17 @@ def decode_trade(fields: dict[bytes, bytes]) -> Trade | Rejected:
         return Rejected("unknown", RejectReason.MALFORMED, payload, str(exc.errors()[:3]))
 
 
+def _encodable(value: object) -> str:
+    # A lone surrogate from a JSON escape has no UTF-8 form: keep it as "\\ud800".
+    return str(value).encode(errors="backslashreplace").decode()
+
+
 def dead_letter(rejected: Rejected, stage: str) -> Fields:
     return {
         "reason": rejected.reason.value,
         "stage": stage,
         "source": rejected.source,
-        "detail": rejected.detail,
-        "payload": rejected.payload,
+        "detail": _encodable(rejected.detail),
+        "payload": _encodable(rejected.payload),
         "at": datetime.now(UTC).isoformat(),
     }

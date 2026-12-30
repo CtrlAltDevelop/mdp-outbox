@@ -7,6 +7,97 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
+**Upgrading.** Stop `ingest` and `aggregate`, run `mdp migrate`, then start 0.5.0.
+The migration builds a new unique index over the trade log, which takes a while with
+many millions of trades. REST and WebSocket clients need no change. Going back to
+0.4.1 works on the migrated database.
+
+### Added
+
+- `GET /v1/candles`: `closed=true`, `order=desc` and `format=ndjson`; every REST
+  answer has an `ETag` and honours `If-None-Match`.
+- `GET /v1/candles/latest`: the current candle of many symbols.
+- `GET /v1/resample`: candles of any width, such as `3m`, `6h` or `1w`.
+- `GET /v1/summary`: a range as one bar, with its average price.
+- `GET /v1/indicators`: SMA, EMA, RSI, ATR, rolling VWAP, Bollinger bands, MACD.
+- `GET /v1/volume-profile`: volume by price.
+- `GET /v1/gaps`: ranges of missing minutes.
+- `GET /v1/trades`: `side` and `min_notional` filters, and paging forward through
+  the log with `from`, `to` and `cursor`.
+- `GET /v1/ticker` and `/v1/tickers`: `window`; `/v1/tickers`: `sort` and `limit`.
+- `/udf`: TradingView's data feed protocol.
+- `GET /v1/stream`: live channels as server-sent events.
+- WebSocket: `channels` and `*` to subscribe to many at once, `history`,
+  `closed_only` and `throttle_ms` options, and the ops `ping` and `subscriptions`.
+- `MDP_API_KEYS`: several named keys, counted by name.
+- `MDP_RATE_LIMIT`: REST requests a minute per key or address.
+- `MDP_WS_ORIGINS`, `MDP_WS_MAX_CLIENTS`, `MDP_WS_MAX_CHANNELS` and
+  `MDP_WS_QUEUE_SIZE`.
+- `MDP_GZIP`: compressed REST answers.
+- Metrics for HTTP requests by route and status.
+- OKX and Bitstamp, live and for repair and backfill.
+- `MDP_SOURCE_URL` and `MDP_REPAIR_URL`: another address of the same exchange.
+- `MDP_SYMBOL_ALIASES`: serve a venue's market under another symbol.
+- `MDP_ENGINE_FIELDS` and `MDP_ENGINE_TS_UNIT`: read an engine's own event format.
+- `MDP_MAX_PRICE_JUMP_PCT`: dead-letter bad prints with the reason `outlier`.
+- `repair` and `backfill` wait out rate limits and server errors
+  (`MDP_REPAIR_RETRIES`).
+- `mdp export` and `mdp import`: candles and trades as CSV or JSON lines.
+- `mdp verify [--fix]`: compare the higher timeframes with their 1m candles.
+- `mdp check`: exit 1 if a symbol is behind, for cron and probes.
+- `mdp tail` and `mdp gaps`: live frames and missing minutes in the terminal.
+- `MDP_CANDLE_EVENTS`: closed candles on the Redis stream `mdp:candles`, at least
+  once.
+- `mdp webhook`: post them, signed, to `MDP_WEBHOOK_URL`.
+- `MDP_TRADE_RETENTION_DAYS` and `MDP_CANDLE_RETENTION_DAYS`, applied by
+  `mdp migrate`.
+- `MDP_LOG_FORMAT=json`.
+
+### Changed
+
+- Faster, measured on one machine: the aggregator alone does 730,000 trades/s
+  instead of 240,000, and the whole service 33,900 instead of 30,800. Candles
+  closing together are rebuilt in one query (20 symbols at 00:00 UTC: 18 ms
+  instead of 170), 5,000 candles from `/v1/candles` take 35 ms instead of 39, and
+  repair asks for nearby gaps in one request.
+- `mdp backfill` stores a long range week by week, so a failure keeps what was
+  already loaded.
+- `mdp migrate` replaces the trade log's primary key with a unique index that
+  includes the symbol. Writes to the log wait while it is built.
+
+### Fixed
+
+- Two symbols' trades with the same number and the same timestamp are both
+  counted; one used to be dropped as a duplicate.
+- An engine's Redis stream entry is acknowledged only once its trades are
+  written, so an ingester that dies no longer loses the ones it had queued.
+- An engine's Redis stream that is quiet for 5 seconds no longer ends the
+  ingester with a timeout.
+- A crash during `repair` or `backfill` can no longer leave higher timeframes
+  without the minutes just stored.
+- A trade id with a NUL character or over 512 characters is dead-lettered
+  instead of stalling the aggregator for good.
+- Deeply nested JSON, or an unknown symbol that is not valid text, is
+  dead-lettered instead of crash-looping the ingester.
+- Volumes with more than 28 digits are summed exactly.
+- Backfilling over more than about two months of compressed history no longer
+  fails on Timescale's decompression limit.
+- A failed request during repair keeps the gaps already fetched, and one
+  symbol's error page no longer stops the repair of the others.
+- `mdp repair --once` goes on after a symbol that fails, and then exits 1.
+- `mdp backfill` with a bad timestamp prints an error instead of a traceback.
+- Docker Compose: `MDP_API_PORT` in `.env` moves the port on the host only; the
+  container used to move with it and was not reachable.
+- `MDP_SYMBOLS` entries that are not `BASE-QUOTE` are refused at startup;
+  before, every trade was dead-lettered. Repeated ones count once.
+- SIGTERM ends every process in order, and the ingester writes what it has read;
+  in a container they used to be killed after the grace period.
+- WebSocket: a candle that closes with fewer trades than the subscribe snapshot
+  is delivered, repeating a held subscription works at the limit, and a channel
+  name ending in a newline or a deeply nested frame gets an error.
+
 ## [0.4.1] - 2026-12-27
 
 - Search engines: canonical URL on the published web page.
@@ -197,7 +288,8 @@ any `MDP_*` setting.
   whole pipeline on the synthetic source.
 - Benchmarks for aggregator throughput, end-to-end latency and storage.
 
-[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/CtrlAltDevelop/mdp-outbox/compare/v0.2.3...v0.3.0

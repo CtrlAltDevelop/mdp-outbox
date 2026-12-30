@@ -13,3 +13,6 @@ scrape_configs:
   # Only up under `docker compose --profile repair up`; down otherwise.
   - job_name: repair
     static_configs: [{ targets: ["repair:9100"] }]
+  # The same, under `--profile webhook`.
+  - job_name: webhook
+    static_configs: [{ targets: ["webhook:9100"] }]

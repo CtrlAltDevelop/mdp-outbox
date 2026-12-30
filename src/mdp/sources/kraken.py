@@ -23,7 +23,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from mdp.normalizer import Rejected, RejectReason, SourceEvent, parse_trade
+from mdp.normalizer import BAD_PAYLOAD, Rejected, RejectReason, SourceEvent, parse_trade
 from mdp.sources.ws import WebSocketFeed
 
 WS_URL = "wss://ws.kraken.com/v2"
@@ -76,7 +76,7 @@ def parse_message(
                 )
             )
         return events
-    except (ArithmeticError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    except BAD_PAYLOAD as exc:
         return [Rejected(SOURCE, RejectReason.MALFORMED, raw, repr(exc))]
 
 

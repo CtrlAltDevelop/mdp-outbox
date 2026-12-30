@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 from enum import StrEnum
 from functools import cached_property
 from typing import Annotated
@@ -36,6 +36,14 @@ PositiveDecimal = Annotated[
     DecimalStr, Field(gt=0, allow_inf_nan=False, max_digits=38, decimal_places=18)
 ]
 
+# Part of the trade log's unique index, whose entries Postgres caps at about 2700 bytes, and
+# text there cannot hold NUL: the same stall, refused at the same gate.
+TradeId = Annotated[str, Field(min_length=1, max_length=512, pattern=r"^[^\x00]*$")]
+
+# Decimal rounds results to 28 digits by default, less than one accepted trade may hold.
+# A product here has at most 76, which leaves room for more trades than there are.
+EXACT = Context(prec=100)
+
 SYMBOL_PATTERN = r"^[A-Z0-9]+-[A-Z0-9]+$"
 
 
@@ -51,7 +59,7 @@ class Trade(BaseModel):
 
     source: str = Field(min_length=1)
     symbol: str = Field(pattern=SYMBOL_PATTERN)
-    trade_id: str = Field(min_length=1)
+    trade_id: TradeId
     price: PositiveDecimal
     qty: PositiveDecimal
     side: Side
@@ -102,7 +110,7 @@ class Candle(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def sell_volume(self) -> DecimalStr | None:
-        return None if self.buy_volume is None else self.volume - self.buy_volume
+        return None if self.buy_volume is None else EXACT.subtract(self.volume, self.buy_volume)
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -115,9 +123,20 @@ class Candle(BaseModel):
         return (self.symbol, self.tf, self.time)
 
 
+class Bar(Candle):
+    """A candle of any width: ``tf`` only says what it was made from, and is not sent."""
+
+    symbol: str = Field(exclude=True)
+    tf: Timeframe = Field(exclude=True)
+
+
 def roll_up(tf: Timeframe, minutes: Sequence[Candle]) -> Candle:
     """The closed ``tf`` candle made of these 1m candles: one bucket, oldest first."""
-    buys = [c.buy_volume for c in minutes if c.buy_volume is not None]
+    with localcontext(EXACT):
+        volume = sum((c.volume for c in minutes), Decimal(0))
+        quote_volume = sum((c.quote_volume for c in minutes), Decimal(0))
+        buys = [c.buy_volume for c in minutes if c.buy_volume is not None]
+        buy_volume = sum(buys, Decimal(0))
     return Candle(
         symbol=minutes[0].symbol,
         tf=tf,
@@ -126,10 +145,10 @@ def roll_up(tf: Timeframe, minutes: Sequence[Candle]) -> Candle:
         high=max(c.high for c in minutes),
         low=min(c.low for c in minutes),
         close=minutes[-1].close,
-        volume=sum((c.volume for c in minutes), Decimal(0)),
-        quote_volume=sum((c.quote_volume for c in minutes), Decimal(0)),
+        volume=volume,
+        quote_volume=quote_volume,
         # A split over only some of the minutes would understate both sides.
-        buy_volume=sum(buys, Decimal(0)) if len(buys) == len(minutes) else None,
+        buy_volume=buy_volume if len(buys) == len(minutes) else None,
         trades=sum(c.trades for c in minutes),
         closed=True,
     )

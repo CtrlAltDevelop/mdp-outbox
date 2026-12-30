@@ -1,11 +1,8 @@
+# Publishes web/landing/ to GitHub Pages. release.yml starts it on main after a release: the
+# github-pages environment only accepts main, and a release runs on its tag.
 name: Deploy landing page
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "web/landing/**"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:

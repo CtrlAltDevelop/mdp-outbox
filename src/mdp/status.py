@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 
 import redis.asyncio as aioredis
@@ -13,7 +13,7 @@ from redis.exceptions import ResponseError
 
 from mdp import dlq
 from mdp.backfill import SETTLE_MS, contiguous
-from mdp.normalizer import RejectReason
+from mdp.normalizer import BAD_PAYLOAD, RejectReason
 from mdp.sources.engine import symbol_lookup
 from mdp.storage import Store
 from mdp.streams import trades_stream
@@ -48,8 +48,10 @@ def _symbol_of(entry: dlq.Entry, known: dict[str, str]) -> str:
             item = json.loads(entry.payload)
             item = item.get("data", item)
             item = item[0] if isinstance(item, list) else item
-            name = item.get("symbol") or item.get("s") or item.get("product_id")
-        except (ValueError, AttributeError, IndexError, KeyError):
+            name = (
+                item.get("symbol") or item.get("s") or item.get("product_id") or item.get("instId")
+            )
+        except BAD_PAYLOAD:
             pass
     return known.get(name, name) if isinstance(name, str) and name else "unknown"
 
@@ -66,10 +68,17 @@ async def _stream_position(redis: aioredis.Redis, symbol: str) -> tuple[int | No
 
 
 async def collect(
-    redis: aioredis.Redis, store: Store, symbols: Sequence[str], *, lookback_ms: int
+    redis: aioredis.Redis,
+    store: Store,
+    symbols: Sequence[str],
+    *,
+    lookback_ms: int,
+    aliases: Mapping[str, str] | None = None,
 ) -> Report:
     dead: dict[str, Counter[str]] = {}
+    ours = {(aliases or {}).get(s, s): s for s in symbols}
     known = symbol_lookup(symbols)
+    known |= {theirs: ours[s] for theirs, s in symbol_lookup(list(ours)).items()}
     async for entry in dlq.scan(redis):
         dead.setdefault(_symbol_of(entry, known), Counter())[entry.reason] += 1
 
@@ -95,6 +104,23 @@ async def collect(
             )
         )
     return Report(out, {name: dict(counts) for name, counts in dead.items()})
+
+
+def problems(
+    report: Report, *, now_ms: int, max_age_ms: int, max_lag: int, max_missing: int | None
+) -> list[str]:
+    """What is over its limit, a line each."""
+    found: list[str] = []
+    for s in report.symbols:
+        if s.watermark is None:
+            found.append(f"{s.symbol}: nothing aggregated yet")
+        elif now_ms - s.watermark > max_age_ms:
+            found.append(f"{s.symbol}: {(now_ms - s.watermark) // 1000}s behind")
+        if (s.lag or 0) > max_lag:
+            found.append(f"{s.symbol}: {s.lag} stream entries unread")
+        if max_missing is not None and s.missing_minutes > max_missing:
+            found.append(f"{s.symbol}: {s.missing_minutes} minutes missing")
+    return found
 
 
 def to_json(report: Report) -> str:

@@ -1,7 +1,7 @@
 """Trade sources: each one turns a feed's wire format into normalized trades."""
 
-from collections.abc import AsyncIterator
-from typing import Protocol
+from collections.abc import AsyncIterator, Sequence
+from typing import Protocol, runtime_checkable
 
 from mdp.normalizer import SourceEvent
 
@@ -18,3 +18,14 @@ class TradeSource(Protocol):
     def name(self) -> str: ...
 
     def events(self) -> AsyncIterator[SourceEvent]: ...
+
+
+@runtime_checkable
+class AcknowledgedSource(TradeSource, Protocol):
+    """A source that keeps each message until told that its events are safely stored."""
+
+    def deliveries(self) -> AsyncIterator[tuple[list[SourceEvent], str]]:
+        """Each message's events, and the token that acknowledges it."""
+        ...
+
+    async def acknowledge(self, tokens: Sequence[str]) -> None: ...

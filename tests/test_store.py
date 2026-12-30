@@ -161,3 +161,13 @@ async def test_latest_candle_is_the_newest_optionally_before_a_time(store: Store
     assert await store.latest_candle("BTC-USDT", M1) == candle(3)
     assert await store.latest_candle("BTC-USDT", M1, before_ms=to_ms(at(3))) == candle(2)
     assert await store.latest_candle("BTC-USDT", M1, before_ms=to_ms(at(1))) is None
+
+
+async def test_trades_of_two_symbols_may_share_an_id_and_a_timestamp(store: Store) -> None:
+    btc, eth = trade(at(0), trade_id=1), trade(at(0), trade_id=1, symbol="ETH-USDT")
+
+    async with store.transaction() as tx:
+        assert await tx.insert_trades([btc]) == [btc]
+    async with store.transaction() as tx:
+        assert await tx.insert_trades([btc, eth]) == [eth]
+        assert await tx.logged([btc, eth]) == {btc.key, eth.key}

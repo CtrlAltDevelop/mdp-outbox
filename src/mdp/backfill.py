@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Protocol
@@ -25,15 +25,21 @@ from typing import Any, Protocol
 import httpx
 
 from mdp.metrics import GAP_MINUTES, GAP_REPAIRED
+from mdp.normalizer import BAD_PAYLOAD
 from mdp.schema import Candle
 from mdp.storage import Store
-from mdp.timeframes import BASE_TIMEFRAME, TIMEFRAMES, from_ms
+from mdp.timeframes import BASE_TIMEFRAME, TIMEFRAMES, Timeframe, from_ms
 
 log = logging.getLogger(__name__)
 
 M1 = BASE_TIMEFRAME.ms
 # With no aggregator checkpoint to go by, treat minutes this old as settled.
 SETTLE_MS = 2 * M1
+# Written per transaction: aligned to 00:00 UTC so that no candle straddles two, and well
+# under the 100,000 rows Timescale will decompress in one.
+SPAN_MS = 7 * Timeframe.D1.ms
+# A venue that is down, refuses, or answers with something else.
+REPAIR_ERRORS = (httpx.HTTPError, RuntimeError, *BAD_PAYLOAD)
 
 
 class KlineSource(Protocol):
@@ -106,6 +112,8 @@ def parse_binance_klines(symbol: str, rows: list[list[Any]], end_ms: int) -> lis
 
 class KrakenKlines:
     """``GET /0/public/OHLC``. Kraken only serves the most recent 720 candles."""
+
+    PAGE = 720
 
     def __init__(self, http: httpx.AsyncClient, base_url: str = "https://api.kraken.com") -> None:
         self._http = http
@@ -306,6 +314,24 @@ def contiguous(minutes: Sequence[int]) -> list[tuple[int, int]]:
     return runs
 
 
+def requests_for(missing: Sequence[int], page: int) -> list[tuple[int, int]]:
+    """Ranges that cover the missing minutes, joining runs that fit one ``page`` of minutes."""
+    ranges: list[tuple[int, int]] = []
+    for start, end in contiguous(missing):
+        if ranges and end - ranges[-1][0] <= page * M1:
+            ranges[-1] = (ranges[-1][0], end)
+        else:
+            ranges.append((start, end))
+    return ranges
+
+
+def _spans(start_ms: int, end_ms: int) -> Iterator[tuple[int, int]]:
+    while start_ms < end_ms:
+        stop = min(end_ms, start_ms - start_ms % SPAN_MS + SPAN_MS)
+        yield start_ms, stop
+        start_ms = stop
+
+
 @dataclass(frozen=True, slots=True)
 class RepairReport:
     symbol: str
@@ -317,7 +343,51 @@ def _wall_clock_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
-class Backfiller:
+class MinuteWriter:
+    """Puts 1m candles that did not come down the stream into the store."""
+
+    def __init__(self, store: Store, *, clock_ms: Callable[[], int] = _wall_clock_ms) -> None:
+        self._store = store
+        self._clock_ms = clock_ms
+
+    async def settled_before(self, symbol: str) -> int:
+        """Minutes before this are closed: the aggregator's watermark, or a margin behind now."""
+        return self._settled(await self._store.load_states([symbol]), symbol)
+
+    def _settled(self, states: Mapping[str, Mapping[str, Any]], symbol: str) -> int:
+        state = states.get(symbol)
+        limit: int = state["watermark"] if state else self._clock_ms() - SETTLE_MS
+        return BASE_TIMEFRAME.floor(limit)
+
+    async def store(self, symbol: str, candles: Sequence[Candle]) -> int:
+        """Write closed 1m candles from elsewhere; those not settled yet are left out."""
+        settled = await self.settled_before(symbol)
+        kept = [c for c in candles if c.time < settled]
+        if kept:
+            times = [c.time for c in kept]
+            await self._write(symbol, kept, min(times), max(times) + M1, settled)
+        return len(kept)
+
+    async def _write(
+        self, symbol: str, candles: list[Candle], start_ms: int, end_ms: int, settled: int
+    ) -> None:
+        """Store the minutes and the higher candles they change, together.
+
+        A crash between the two would leave those candles wrong for good: their
+        minutes would no longer be missing, so no repair would look there again.
+        """
+        for span_start, span_end in _spans(start_ms, end_ms):
+            async with self._store.transaction() as tx:
+                await tx.lock_symbols([symbol])  # not while the aggregator closes a bucket
+                await tx.upsert_candles([c for c in candles if span_start <= c.time < span_end])
+                # Read again: the watermark may have closed a bucket while we were fetching.
+                now_settled = max(settled, self._settled(await tx.load_states([symbol]), symbol))
+                for tf in TIMEFRAMES[1:]:
+                    covering = tf.floor(span_end + tf.ms - 1)  # the last bucket it reaches
+                    await tx.rollup(symbol, tf, span_start, min(covering, now_settled))
+
+
+class Backfiller(MinuteWriter):
     def __init__(
         self,
         store: Store,
@@ -325,16 +395,8 @@ class Backfiller:
         *,
         clock_ms: Callable[[], int] = _wall_clock_ms,
     ) -> None:
-        self._store = store
+        super().__init__(store, clock_ms=clock_ms)
         self._source = source
-        self._clock_ms = clock_ms
-
-    async def settled_before(self, symbol: str) -> int:
-        """Minutes before this are closed: the aggregator's watermark, or a margin behind now."""
-        states = await self._store.load_states([symbol])
-        state = states.get(symbol)
-        limit = state["watermark"] if state else self._clock_ms() - SETTLE_MS
-        return BASE_TIMEFRAME.floor(limit)
 
     async def backfill(self, symbol: str, start_ms: int, end_ms: int) -> int:
         """Load the venue's 1m history for a range, overwriting what is there."""
@@ -342,10 +404,18 @@ class Backfiller:
         start, end = BASE_TIMEFRAME.floor(start_ms), min(BASE_TIMEFRAME.floor(end_ms), settled)
         if start >= end:
             return 0
-        candles = await self._source.klines(symbol, start, end)
-        await self._write(symbol, candles, start, end, settled)
-        log.info("backfilled %d minutes of %s from %s", len(candles), symbol, self._source.name)
-        return len(candles)
+        written = 0
+        for span_start, span_end in _spans(start, end):
+            candles = await self._source.klines(symbol, span_start, span_end)
+            await self._write(symbol, candles, span_start, span_end, settled)
+            written += len(candles)
+            log.info(
+                "backfilled %s up to %s from %s",
+                symbol,
+                from_ms(span_end).isoformat(),
+                self._source.name,
+            )
+        return written
 
     async def repair(self, symbol: str, lookback_ms: int) -> RepairReport:
         """Find minutes with no candle inside the lookback window and fetch just those."""
@@ -354,9 +424,16 @@ class Backfiller:
         GAP_MINUTES.labels(symbol).set(len(missing))
         if not missing:
             return RepairReport(symbol, 0, 0)
+        wanted = set(missing)
         fetched: list[Candle] = []
-        for start, end in contiguous(missing):
-            fetched.extend(await self._source.klines(symbol, start, end))
+        failure: Exception | None = None
+        for start, end in requests_for(missing, getattr(self._source, "PAGE", 1)):
+            try:
+                candles = await self._source.klines(symbol, start, end)
+            except Exception as exc:  # raised again below, once what did arrive is stored
+                failure = exc
+                break
+            fetched.extend(c for c in candles if c.time in wanted)
         await self._write(symbol, fetched, missing[0], missing[-1] + M1, settled)
         GAP_REPAIRED.labels(symbol).inc(len(fetched))
         log.info(
@@ -367,20 +444,9 @@ class Backfiller:
             len(fetched),
             self._source.name,
         )
+        if failure is not None:
+            raise failure
         return RepairReport(symbol, len(missing), len(fetched))
-
-    async def _write(
-        self, symbol: str, candles: list[Candle], start_ms: int, end_ms: int, settled: int
-    ) -> None:
-        if candles:
-            async with self._store.transaction() as tx:
-                await tx.lock_symbols([symbol])  # not while the aggregator closes a bucket
-                await tx.upsert_candles(candles)
-        # Read again: the watermark may have closed a bucket while we were fetching.
-        settled = max(settled, await self.settled_before(symbol))
-        for tf in TIMEFRAMES[1:]:
-            covering = tf.floor(end_ms + tf.ms - 1)  # the last bucket the range reaches
-            await self._store.rollup(symbol, tf, start_ms, min(covering, settled))
 
 
 async def repair_forever(
@@ -394,6 +460,7 @@ async def repair_forever(
         for symbol in symbols:
             try:
                 await backfiller.repair(symbol, lookback_ms)
-            except (httpx.HTTPError, RuntimeError) as exc:
+            # One venue's outage or error page must not stop the other symbols.
+            except REPAIR_ERRORS as exc:
                 log.warning("repairing %s failed, will retry: %r", symbol, exc)
         await asyncio.sleep(interval_s)

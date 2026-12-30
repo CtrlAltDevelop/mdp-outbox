@@ -12,6 +12,7 @@ import pytest
 import redis.asyncio as aioredis
 from fastapi import WebSocketDisconnect
 
+from mdp.access import Access
 from mdp.api import ws
 from mdp.hub import CHANNEL_PATTERN, CandleHub, Client, ClientTooSlowError
 
@@ -99,7 +100,12 @@ class BrokenSocket:
     def __init__(self, hub: CandleHub) -> None:
         self.hub = hub
         self.app = SimpleNamespace(
-            state=SimpleNamespace(hub=hub, symbols=frozenset({"BTC-USDT"}), api_key="")
+            state=SimpleNamespace(
+                hub=hub,
+                symbols=frozenset({"BTC-USDT"}),
+                access=Access(),
+                ws_max_channels=50,
+            )
         )
         self.requests = [json.dumps({"op": "subscribe", "channel": CHANNEL})]
 

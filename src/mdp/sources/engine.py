@@ -15,8 +15,8 @@ Two transports:
 
 * **WebSocket** — through ``WebSocketFeed``, so reconnects and backoff come free;
 * **Redis stream** — read with a consumer group, so a restart resumes where it
-  stopped instead of at the stream's tail. An entry is acknowledged when the
-  next one is requested, i.e. after its trade was handed to the ingest queue.
+  stopped instead of at the stream's tail. The ingest service acknowledges an
+  entry once its trades are in ours, so one it dies holding is read again.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from typing import Any, Literal, cast
 import redis.asyncio as aioredis
 from redis.exceptions import ResponseError
 
-from mdp.normalizer import Rejected, RejectReason, SourceEvent, parse_trade
+from mdp.normalizer import BAD_PAYLOAD, Rejected, RejectReason, SourceEvent, parse_trade
 from mdp.sources.ws import WebSocketFeed
 
 type TimeUnit = Literal["s", "ms", "us", "ns", "iso"]
@@ -116,19 +116,20 @@ def parse_message(
                 )
             )
         return events
-    except (ArithmeticError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    except BAD_PAYLOAD as exc:
         return [Rejected(source, RejectReason.MALFORMED, raw, repr(exc))]
 
 
-async def redis_stream_messages(
+async def redis_stream_entries(
     redis: aioredis.Redis,
     stream: str,
     *,
     group: str = "mdp-ingest",
     consumer: str = "ingest-1",
     field: str = "data",
-    block_ms: int = 5_000,
-) -> AsyncIterator[str]:
+    block_ms: int = 1_000,  # under redis-py's 5 s socket timeout, or a quiet engine is an error
+) -> AsyncIterator[tuple[str, str | None]]:
+    """Entry ids and payloads (``None`` where the field is missing), not acknowledged."""
     try:
         await redis.xgroup_create(stream, group, id="0", mkstream=True)
     except ResponseError as exc:
@@ -141,16 +142,24 @@ async def redis_stream_messages(
             await redis.xreadgroup(group, consumer, {stream: cursor}, count=100, block=block_ms),
         )
         entries = [entry for _, batch in reply or [] for entry in batch]
-        if not entries and cursor == "0":
-            cursor = ">"
-            continue
         for message_id, fields in entries:
             payload = (fields or {}).get(field.encode())
-            if payload is not None:
-                # Bad bytes become "\\x.." escapes, which no JSON parser accepts: the
-                # entry is dead-lettered as malformed instead of killing the process.
-                yield payload.decode(errors="backslashreplace")
-            await redis.xack(stream, group, message_id)
+            # Bad bytes become "\\x.." escapes, which no JSON parser accepts: the
+            # entry is dead-lettered as malformed instead of killing the process.
+            text = None if payload is None else payload.decode(errors="backslashreplace")
+            yield message_id.decode(), text
+        if cursor != ">":
+            cursor = entries[-1][0].decode() if entries else ">"
+
+
+async def redis_stream_messages(
+    redis: aioredis.Redis, stream: str, *, group: str = "mdp-ingest", **options: Any
+) -> AsyncIterator[str]:
+    """Just the payloads, each acknowledged when the next one is asked for."""
+    async for message_id, payload in redis_stream_entries(redis, stream, group=group, **options):
+        if payload is not None:
+            yield payload
+        await redis.xack(stream, group, message_id)
 
 
 class EngineSource:
@@ -174,8 +183,8 @@ class EngineSource:
     @classmethod
     def over_redis(
         cls, redis: aioredis.Redis, stream: str, symbols: Sequence[str], **kwargs: Any
-    ) -> EngineSource:
-        return cls(lambda: redis_stream_messages(redis, stream), symbols, **kwargs)
+    ) -> RedisEngineSource:
+        return RedisEngineSource(redis, stream, symbols, **kwargs)
 
     @property
     def name(self) -> str:
@@ -183,5 +192,31 @@ class EngineSource:
 
     async def events(self) -> AsyncIterator[SourceEvent]:
         async for raw in self._messages():
-            for event in parse_message(raw, self._fmt, self._symbols, source=self._name):
+            for event in self._parse(raw):
                 yield event
+
+    def _parse(self, raw: str) -> list[SourceEvent]:
+        return parse_message(raw, self._fmt, self._symbols, source=self._name)
+
+
+class RedisEngineSource(EngineSource):
+    """An ``AcknowledgedSource``: the ingest service acknowledges what it has written."""
+
+    _GROUP = "mdp-ingest"
+
+    def __init__(
+        self, redis: aioredis.Redis, stream: str, symbols: Sequence[str], **kwargs: Any
+    ) -> None:
+        super().__init__(
+            lambda: redis_stream_messages(redis, stream, group=self._GROUP), symbols, **kwargs
+        )
+        self._redis = redis
+        self._stream = stream
+
+    async def deliveries(self) -> AsyncIterator[tuple[list[SourceEvent], str]]:
+        entries = redis_stream_entries(self._redis, self._stream, group=self._GROUP)
+        async for message_id, payload in entries:
+            yield ([] if payload is None else self._parse(payload)), message_id
+
+    async def acknowledge(self, tokens: Sequence[str]) -> None:
+        await self._redis.xack(self._stream, self._GROUP, *tokens)
