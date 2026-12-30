@@ -1,0 +1,9 @@
+{"event":"bts:subscription_succeeded","channel":"live_trades_btcusd","data":{}}
+{"event":"bts:subscription_succeeded","channel":"live_trades_btcusdt","data":{}}
+{"event":"bts:subscription_succeeded","channel":"live_trades_nope","data":{}}
+{"event":"bts:heartbeat","channel":"","data":{"status":"success"}}
+{"data":{"id":719240634,"timestamp":"1798624392","amount":0.0001039,"amount_str":"0.00010390","price":48614.68,"price_str":"48614.68","type":1,"microtimestamp":"1798624392732000","buy_order_id":2088097285238785,"sell_order_id":2088097456431109},"channel":"live_trades_btcusd","event":"trade"}
+{"data":{"id":719240635,"timestamp":"1798624393","amount":0.00040317,"amount_str":"0.00040317","price":48614.69,"price_str":"48614.69","type":0,"microtimestamp":"1798624393634000","buy_order_id":2088097460129792,"sell_order_id":2088097356615680},"channel":"live_trades_btcusd","event":"trade"}
+{"data":{"id":719240636,"timestamp":"1798624393","amount":0.00040511,"amount_str":"0.00040511","price":48614.69,"price_str":"48614.69","type":0,"microtimestamp":"1798624393634000","buy_order_id":2088097460129792,"sell_order_id":2088097363050498},"channel":"live_trades_btcusd","event":"trade"}
+{"data":{"id":719240637,"timestamp":"1798624393","amount":0.00098207,"amount_str":"0.00098207","price":48614.69,"price_str":"48614.69","type":0,"microtimestamp":"1798624393634000","buy_order_id":2088097460129792,"sell_order_id":2088097449603072},"channel":"live_trades_btcusd","event":"trade"}
+{"data":{"id":719240638,"timestamp":"1798624393","amount":0.00041337,"amount_str":"0.00041337","price":48614.69,"price_str":"48614.69","type":0,"microtimestamp":"1798624393634000","buy_order_id":2088097460129792,"sell_order_id":2088097455345664},"channel":"live_trades_btcusd","event":"trade"}

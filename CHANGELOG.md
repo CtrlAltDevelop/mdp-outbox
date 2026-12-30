@@ -30,6 +30,13 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
   `MDP_WS_QUEUE_SIZE`.
 - `MDP_GZIP`: compressed REST answers.
 - Metrics for HTTP requests by route and status.
+- OKX and Bitstamp, live and for repair and backfill.
+- `MDP_SOURCE_URL` and `MDP_REPAIR_URL`: another address of the same exchange.
+- `MDP_SYMBOL_ALIASES`: serve a venue's market under another symbol.
+- `MDP_ENGINE_FIELDS` and `MDP_ENGINE_TS_UNIT`: read an engine's own event format.
+- `MDP_MAX_PRICE_JUMP_PCT`: dead-letter bad prints with the reason `outlier`.
+- `repair` and `backfill` wait out rate limits and server errors
+  (`MDP_REPAIR_RETRIES`).
 
 ### Changed
 

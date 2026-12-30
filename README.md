@@ -28,7 +28,7 @@ WebSocket. Built on asyncio, Redis Streams, TimescaleDB and FastAPI.
   log, snapshot upserts and a checkpoint, all committed in one transaction.
 - **Restart without loss**: consumer-group offsets, orphan claiming, and open
   candles rebuilt from the checkpoint in the database.
-- **Adapters** for Binance, Kraken and Coinbase public WebSockets (reconnect with backoff
+- **Adapters** for Binance, Kraken, Coinbase, Bybit, OKX and Bitstamp public WebSockets (reconnect with backoff
   and full jitter, heartbeat watchdog) and for any matching engine that
   publishes JSON over WebSocket or a Redis stream.
 - **Gap detection and repair** from the exchanges' REST klines.
@@ -98,7 +98,7 @@ Host ports can be moved with `MDP_API_PORT`, `MDP_GRAFANA_PORT` and
 and set:
 
 ```bash
-MDP_SOURCE=binance            # or kraken, coinbase, bybit
+MDP_SOURCE=binance            # or kraken, coinbase, bybit, okx, bitstamp
 MDP_SYMBOLS=BTC-USDT,ETH-USDT # Kraken, Coinbase: BTC-USD,ETH-USD
 ```
 
@@ -481,6 +481,32 @@ limitations for what its history lacks.
 map by dropping the dash (`BTC-USDT` is `BTCUSDT`). Its history has no trade
 count (stored as 0) and no taker side.
 
+## OKX and Bitstamp
+
+`MDP_SOURCE=okx` follows the public spot `trades-all` channel and `MDP_REPAIR_SOURCE=okx` uses
+`/api/v5/market/history-candles`. Symbols are OKX instrument ids, e.g. `BTC-USDT`.
+
+`MDP_SOURCE=bitstamp` follows the public `live_trades` channels and
+`MDP_REPAIR_SOURCE=bitstamp` uses `/api/v2/ohlc`. `BTC-USD` is `btcusd` there. Bitstamp does not
+report a pair that does not exist: it just never trades.
+
+Neither needs a key. The history of both has no trade count (stored as 0) and no taker side, and
+Bitstamp's has no quote volume, so `quote_volume` is approximated as for Coinbase.
+
+## Adjusting a source
+
+- **Another address.** `MDP_SOURCE_URL` (WebSocket) and `MDP_REPAIR_URL` (REST) replace the
+  venue's address, e.g. for a regional site: `MDP_SOURCE_URL=wss://stream.binance.us:9443/stream`
+  with `MDP_REPAIR_URL=https://api.binance.us`.
+- **Another name.** `MDP_SYMBOL_ALIASES=BTC-USDT=BTC-USD` follows, repairs and backfills the
+  venue's `BTC-USD` and stores it as `BTC-USDT`. Set it for every process.
+- **Bad prints.** `MDP_MAX_PRICE_JUMP_PCT=20` dead-letters a trade priced more than 20% away from
+  the last one, with the reason `outlier`, so that it cannot mark a candle's high or low. Ten in a
+  row that agree with each other are taken for a real move: from then on they are accepted, and
+  `mdp dlq replay --reason outlier` brings back the others while their minute is still open.
+- **Rate limits.** `repair` and `backfill` repeat a request up to `MDP_REPAIR_RETRIES` (3) times
+  after a 429, a server error or a lost connection, waiting as `Retry-After` says.
+
 ## The matching engine adapter
 
 `MDP_SOURCE=engine` reads trade events from an engine over WebSocket
@@ -493,8 +519,9 @@ The default format expects integer ticks and lots:
 ```
 
 `MDP_ENGINE_PRICE_SCALE` and `MDP_ENGINE_QTY_SCALE` give the implied decimal
-places. Field names and the timestamp unit are configurable in
-`EngineFormat`. Events of any other `type` (order accepted, order cancelled)
+places. An engine that names things differently needs no code:
+`MDP_ENGINE_FIELDS=price=px,qty=sz,side=aggressor` (also `trade_id`, `symbol`, `ts`) and
+`MDP_ENGINE_TS_UNIT` (`s`, `ms`, `us`, `ns` or `iso`). Events of any other `type` (order accepted, order cancelled)
 are skipped, so the adapter can read the engine's whole event stream.
 
 ## Operating it
@@ -503,7 +530,7 @@ are skipped, so the adapter can read the engine's whole event stream.
   checkpointed watermark, stream lag and pending entries, missing minutes within
   `MDP_REPAIR_LOOKBACK_MINUTES`, and dead-letter counts by reason.
 - **Dead letters** are in the `mdp:dlq` stream, each with a `reason`
-  (`malformed`, `unknown_symbol`, `future`, `late`), `stage`, `source`,
+  (`malformed`, `unknown_symbol`, `future`, `outlier`, `late`), `stage`, `source`,
   `detail` and the original `payload`:
   `mdp dlq list [--reason R] [--limit N]`.
 - **Purge** what will not be replayed: `mdp dlq purge --reason late`,
@@ -637,7 +664,7 @@ src/mdp/
   schema.py         Trade and Candle, the two wire shapes
   timeframes.py     bucket arithmetic in epoch milliseconds
   normalizer.py     validation, dedup window, rejection reasons
-  sources/          Binance, Kraken, Coinbase, matching engine, synthetic; the reconnecting feed
+  sources/          one module per venue, matching engine, synthetic; the reconnecting feed
   ingest.py         source to Redis stream
   aggregator.py     the stateful, I/O-free candle aggregator
   aggregation.py    the service around it: read, transact, publish, acknowledge

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 
 import redis.asyncio as aioredis
@@ -48,7 +48,9 @@ def _symbol_of(entry: dlq.Entry, known: dict[str, str]) -> str:
             item = json.loads(entry.payload)
             item = item.get("data", item)
             item = item[0] if isinstance(item, list) else item
-            name = item.get("symbol") or item.get("s") or item.get("product_id")
+            name = (
+                item.get("symbol") or item.get("s") or item.get("product_id") or item.get("instId")
+            )
         except BAD_PAYLOAD:
             pass
     return known.get(name, name) if isinstance(name, str) and name else "unknown"
@@ -66,10 +68,17 @@ async def _stream_position(redis: aioredis.Redis, symbol: str) -> tuple[int | No
 
 
 async def collect(
-    redis: aioredis.Redis, store: Store, symbols: Sequence[str], *, lookback_ms: int
+    redis: aioredis.Redis,
+    store: Store,
+    symbols: Sequence[str],
+    *,
+    lookback_ms: int,
+    aliases: Mapping[str, str] | None = None,
 ) -> Report:
     dead: dict[str, Counter[str]] = {}
+    ours = {(aliases or {}).get(s, s): s for s in symbols}
     known = symbol_lookup(symbols)
+    known |= {theirs: ours[s] for theirs, s in symbol_lookup(list(ours)).items()}
     async for entry in dlq.scan(redis):
         dead.setdefault(_symbol_of(entry, known), Counter())[entry.reason] += 1
 

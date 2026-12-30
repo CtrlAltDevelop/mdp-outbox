@@ -11,7 +11,7 @@ they would only be refused again. ``mdp backfill`` is how history is corrected.
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import cast
 
@@ -20,7 +20,7 @@ from pydantic import ValidationError
 
 from mdp.normalizer import Normalizer, RejectReason, SourceEvent
 from mdp.schema import Trade
-from mdp.sources import binance, bybit, coinbase, engine, kraken
+from mdp.sources import binance, bitstamp, bybit, coinbase, engine, kraken, okx
 from mdp.streams import DLQ_STREAM, encode_trade, trades_stream
 
 _PAGE = 500
@@ -135,6 +135,10 @@ def decode(  # noqa: PLR0911 - one return per source
             return bybit.parse_message(payload, {bybit.venue_symbol(s): s for s in symbols})
         case "kraken":
             return kraken.parse_message(payload, {kraken.venue_symbol(s): s for s in symbols})
+        case "okx":
+            return okx.parse_message(payload, symbols)
+        case "bitstamp":
+            return bitstamp.parse_message(payload, {bitstamp.venue_symbol(s): s for s in symbols})
         case "coinbase":
             return coinbase.parse_message(payload, {s: s for s in symbols})
         case "engine":
@@ -149,18 +153,20 @@ async def replay(
     fmt: engine.EngineFormat,
     *,
     reason: RejectReason | None = None,
+    aliases: Mapping[str, str] | None = None,
 ) -> ReplayReport:
     """Send what is accepted now (a fixed parser, a newly served symbol) back to its stream."""
     replayed = kept = late = 0
+    theirs = [(aliases or {}).get(s, s) for s in symbols]
     async for entry in scan(redis):
         if entry.reason == RejectReason.LATE.value:
             late += 1
             continue
         if reason is not None and entry.reason != reason.value:
             continue
-        events = decode(entry.source, entry.payload, symbols, fmt)
+        events = decode(entry.source, entry.payload, theirs, fmt)
         trades = [e for e in events if isinstance(e, Trade)]
-        normalizer = Normalizer(symbols)
+        normalizer = Normalizer(symbols, aliases=aliases)
         admitted = [normalizer.admit(t) for t in trades]
         # All or nothing per entry: a frame with one bad item stays whole.
         if (

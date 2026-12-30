@@ -46,13 +46,16 @@ from mdp.backfill import (
 )
 from mdp.config import Settings
 from mdp.ingest import IngestService
+from mdp.klines import AliasedKlines, BitstampKlines, OkxKlines, RetryTransport
 from mdp.normalizer import Normalizer, RejectReason
-from mdp.sources import TradeSource
+from mdp.sources import TradeSource, binance, bitstamp, bybit, coinbase, kraken, okx
 from mdp.sources.binance import BinanceSource
+from mdp.sources.bitstamp import BitstampSource
 from mdp.sources.bybit import BybitSource
 from mdp.sources.coinbase import CoinbaseSource
 from mdp.sources.engine import EngineFormat, EngineSource
 from mdp.sources.kraken import KrakenSource
+from mdp.sources.okx import OkxSource
 from mdp.sources.synthetic import SyntheticSource
 from mdp.storage.timescale import TimescaleStore, migrate
 
@@ -61,33 +64,49 @@ log = logging.getLogger("mdp")
 
 def engine_format(settings: Settings) -> EngineFormat:
     return EngineFormat(
-        price_scale=settings.engine_price_scale, qty_scale=settings.engine_qty_scale
+        price_scale=settings.engine_price_scale,
+        qty_scale=settings.engine_qty_scale,
+        ts_unit=settings.engine_ts_unit,
+        **settings.engine_fields,
+    )
+
+
+def normalizer(settings: Settings) -> Normalizer:
+    return Normalizer(
+        settings.symbols,
+        aliases=settings.symbol_aliases,
+        max_price_jump_pct=settings.max_price_jump_pct,
     )
 
 
 def build_source(settings: Settings) -> TradeSource:  # noqa: PLR0911 - one return per source
-    symbols = settings.symbols
+    symbols = [settings.venue_symbol(s) for s in settings.symbols]
+    url = settings.source_url
     match settings.source:
         case "synthetic":
             return SyntheticSource(
                 symbols, seed=settings.synthetic_seed, rate=settings.synthetic_rate
             )
         case "binance":
-            return BinanceSource(symbols)
+            return BinanceSource(symbols, base_url=url or binance.WS_URL)
         case "kraken":
-            return KrakenSource(symbols)
+            return KrakenSource(symbols, url=url or kraken.WS_URL)
         case "coinbase":
-            return CoinbaseSource(symbols)
+            return CoinbaseSource(symbols, url=url or coinbase.WS_URL)
         case "bybit":
-            return BybitSource(symbols)
+            return BybitSource(symbols, url=url or bybit.WS_URL)
+        case "okx":
+            return OkxSource(symbols, url=url or okx.WS_URL)
+        case "bitstamp":
+            return BitstampSource(symbols, url=url or bitstamp.WS_URL)
         case "engine":
             fmt = engine_format(settings)
-            url = urlsplit(settings.engine_url)
-            if url.scheme in ("ws", "wss"):
+            engine = urlsplit(settings.engine_url)
+            if engine.scheme in ("ws", "wss"):
                 return EngineSource.over_websocket(settings.engine_url, symbols, fmt=fmt)
-            if url.scheme in ("redis", "rediss") and url.fragment:
-                engine_redis = aioredis.Redis.from_url(urlunsplit(url._replace(fragment="")))
-                return EngineSource.over_redis(engine_redis, url.fragment, symbols, fmt=fmt)
+            if engine.scheme in ("redis", "rediss") and engine.fragment:
+                engine_redis = aioredis.Redis.from_url(urlunsplit(engine._replace(fragment="")))
+                return EngineSource.over_redis(engine_redis, engine.fragment, symbols, fmt=fmt)
             raise SystemExit("MDP_ENGINE_URL must be ws(s)://... or redis://host/db#stream-key")
 
 
@@ -96,7 +115,7 @@ async def ingest(settings: Settings) -> None:
     source = build_source(settings)
     log.info("ingesting %s from %s", ",".join(settings.symbols), source.name)
     async with aioredis.Redis.from_url(settings.redis_url) as redis:
-        service = IngestService(source, Normalizer(settings.symbols), redis)
+        service = IngestService(source, normalizer(settings), redis)
         _on_terminate(service.stop)  # what was read is still written
         await service.run()
 
@@ -130,6 +149,7 @@ async def show_status(settings: Settings, *, as_json: bool) -> None:
                 store,
                 settings.symbols,
                 lookback_ms=settings.repair_lookback_minutes * 60_000,
+                aliases=settings.symbol_aliases,
             )
     finally:
         await store.close()
@@ -181,22 +201,31 @@ async def api(settings: Settings) -> None:
     await uvicorn.Server(config).serve()
 
 
+_KLINES: dict[str, Callable[..., KlineSource]] = {
+    "binance": BinanceKlines,
+    "kraken": KrakenKlines,
+    "coinbase": CoinbaseKlines,
+    "bybit": BybitKlines,
+    "okx": OkxKlines,
+    "bitstamp": BitstampKlines,
+}
+
+
 def kline_source(settings: Settings, http: httpx.AsyncClient) -> KlineSource:
-    match settings.repair_source:
-        case "binance":
-            return BinanceKlines(http)
-        case "kraken":
-            return KrakenKlines(http)
-        case "coinbase":
-            return CoinbaseKlines(http)
-        case "bybit":
-            return BybitKlines(http)
+    make = _KLINES[settings.repair_source]
+    source = make(http, settings.repair_url.rstrip("/")) if settings.repair_url else make(http)
+    return AliasedKlines(source, settings.symbol_aliases) if settings.symbol_aliases else source
+
+
+def venue_http(settings: Settings) -> httpx.AsyncClient:
+    transport = RetryTransport(retries=settings.repair_retries)
+    return httpx.AsyncClient(timeout=15, transport=transport)
 
 
 async def repair(settings: Settings, *, once: bool) -> None:
     store = await TimescaleStore.connect(settings.database_url)
     try:
-        async with httpx.AsyncClient(timeout=15) as http:
+        async with venue_http(settings) as http:
             backfiller = Backfiller(store, kline_source(settings, http))
             lookback_ms = settings.repair_lookback_minutes * 60_000
             if once:
@@ -218,7 +247,7 @@ async def repair(settings: Settings, *, once: bool) -> None:
 async def backfill(settings: Settings, symbol: str, start: str, end: str) -> None:
     store = await TimescaleStore.connect(settings.database_url)
     try:
-        async with httpx.AsyncClient(timeout=15) as http:
+        async with venue_http(settings) as http:
             backfiller = Backfiller(store, kline_source(settings, http))
             written = await backfiller.backfill(symbol, parse_time(start), parse_time(end))
             print(f"{symbol}: {written} minutes written")
@@ -239,7 +268,9 @@ async def dead_letters(settings: Settings, args: argparse.Namespace) -> None:
             print(f"{removed} purged")
             return
         fmt = engine_format(settings)
-        report = await dlq.replay(redis, settings.symbols, fmt, reason=reason)
+        report = await dlq.replay(
+            redis, settings.symbols, fmt, reason=reason, aliases=settings.symbol_aliases
+        )
     print(f"{report.replayed} replayed, {report.kept} still refused, {report.late} late skipped")
 
 

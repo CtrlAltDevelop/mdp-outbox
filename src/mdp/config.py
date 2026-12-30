@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from mdp.schema import SYMBOL_PATTERN
 
+ENGINE_FIELDS = ("trade_id", "symbol", "price", "qty", "side", "ts")
 _KEY_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
-type SourceName = Literal["synthetic", "binance", "kraken", "coinbase", "bybit", "engine"]
+type SourceName = Literal[
+    "synthetic", "binance", "kraken", "coinbase", "bybit", "okx", "bitstamp", "engine"
+]
 
 
 class Settings(BaseSettings):
@@ -38,6 +41,21 @@ class Settings(BaseSettings):
         default="",
         description="ws://host/path, or redis://host:port/db#stream-key for a Redis stream",
     )
+    source_url: str = Field(
+        default="",
+        pattern=r"^(wss?://[^\s?#]+)?$",
+        description="another WebSocket endpoint of the exchange, e.g. a regional one",
+    )
+    symbol_aliases: Annotated[dict[str, str], NoDecode] = Field(
+        default_factory=dict, description="our symbol=the venue's, e.g. BTC-USDT=BTC-USD"
+    )
+    max_price_jump_pct: float = Field(
+        default=0, ge=0, description="dead-letter trades further than this from the last; 0 is off"
+    )
+    engine_fields: Annotated[dict[str, str], NoDecode] = Field(
+        default_factory=dict, description="field names of the events, e.g. price=px,qty=sz"
+    )
+    engine_ts_unit: Literal["s", "ms", "us", "ns", "iso"] = "ms"
     engine_price_scale: int = 0
     engine_qty_scale: int = 0
 
@@ -48,7 +66,11 @@ class Settings(BaseSettings):
     batch_size: int = Field(default=1_000, gt=0)
 
     # Repair
-    repair_source: Literal["binance", "kraken", "coinbase", "bybit"] = "binance"
+    repair_source: Literal["binance", "kraken", "coinbase", "bybit", "okx", "bitstamp"] = "binance"
+    repair_url: str = Field(
+        default="", pattern=r"^(https?://[^\s?#]+)?$", description="another REST host of that venue"
+    )
+    repair_retries: int = Field(default=3, ge=0, le=10, description="per request to the venue")
     repair_interval_s: float = Field(default=60.0, gt=0)
     repair_lookback_minutes: int = Field(default=24 * 60, gt=0)
 
@@ -101,6 +123,43 @@ class Settings(BaseSettings):
             # An Origin header never ends in "/", so a pasted URL must not either.
             return [part.strip().rstrip("/") for part in value.split(",") if part.strip()]
         return value
+
+    @field_validator("symbol_aliases", "engine_fields", mode="before")
+    @classmethod
+    def _split_pairs(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        pairs = [part.split("=") for part in value.split(",") if part.strip()]
+        if any(len(pair) != 2 for pair in pairs):
+            raise ValueError("write pairs as name=value,name=value")
+        return {name.strip(): given.strip() for name, given in pairs}
+
+    @field_validator("symbol_aliases")
+    @classmethod
+    def _canonical_aliases(cls, value: dict[str, str]) -> dict[str, str]:
+        aliases = {ours.upper(): theirs.upper() for ours, theirs in value.items()}
+        names = [*aliases, *aliases.values()]
+        if not all(re.fullmatch(SYMBOL_PATTERN[1:-1], s) for s in names):
+            raise ValueError("both sides of an alias must be BASE-QUOTE, like BTC-USDT=BTC-USD")
+        return aliases
+
+    @field_validator("engine_fields")
+    @classmethod
+    def _known_fields(cls, value: dict[str, str]) -> dict[str, str]:
+        if unknown := value.keys() - set(ENGINE_FIELDS):
+            raise ValueError(f"unknown {sorted(unknown)}; there are {', '.join(ENGINE_FIELDS)}")
+        return value
+
+    @model_validator(mode="after")
+    def _one_symbol_each(self) -> Self:
+        """Two of ours on one of theirs would mix, or lose, trades."""
+        theirs = [self.venue_symbol(s) for s in self.symbols]
+        if len(set(theirs)) < len(theirs):
+            raise ValueError("MDP_SYMBOL_ALIASES gives two symbols the same market")
+        return self
+
+    def venue_symbol(self, symbol: str) -> str:
+        return self.symbol_aliases.get(symbol, symbol)
 
     @field_validator("symbols", mode="before")
     @classmethod
