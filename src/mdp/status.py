@@ -106,6 +106,23 @@ async def collect(
     return Report(out, {name: dict(counts) for name, counts in dead.items()})
 
 
+def problems(
+    report: Report, *, now_ms: int, max_age_ms: int, max_lag: int, max_missing: int | None
+) -> list[str]:
+    """What is over its limit, a line each."""
+    found: list[str] = []
+    for s in report.symbols:
+        if s.watermark is None:
+            found.append(f"{s.symbol}: nothing aggregated yet")
+        elif now_ms - s.watermark > max_age_ms:
+            found.append(f"{s.symbol}: {(now_ms - s.watermark) // 1000}s behind")
+        if (s.lag or 0) > max_lag:
+            found.append(f"{s.symbol}: {s.lag} stream entries unread")
+        if max_missing is not None and s.missing_minutes > max_missing:
+            found.append(f"{s.symbol}: {s.missing_minutes} minutes missing")
+    return found
+
+
 def to_json(report: Report) -> str:
     return json.dumps(asdict(report))
 

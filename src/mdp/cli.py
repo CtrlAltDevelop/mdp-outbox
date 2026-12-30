@@ -6,8 +6,15 @@
     mdp api                          serve REST, WebSocket and /metrics
     mdp repair [--once]              find missing minutes and fetch them
     mdp backfill SYMBOL FROM TO      load exchange history for a range
+    mdp export candles|trades ...    write a range as CSV or JSON lines
+    mdp import candles|trades FILE   load a file, rebuilding higher timeframes
+    mdp verify [--fix]               compare higher timeframes with their 1m candles
+    mdp gaps                         list the ranges of missing minutes
+    mdp tail CHANNEL...              print live candles or trades
+    mdp webhook                      post closed candles to MDP_WEBHOOK_URL
     mdp dlq list|replay|purge        inspect, replay or delete dead-lettered messages
     mdp status [--json]              watermark, lag, gaps and dead letters per symbol
+    mdp check                        exit 1 if a symbol is behind, for cron and probes
 
 Every process reads the same ``MDP_*`` settings (see ``mdp.config``), so the
 docker-compose file runs one image with a different command per service.
@@ -34,8 +41,9 @@ from prometheus_client import start_http_server
 
 from mdp import dlq, status
 from mdp.aggregation import AggregationService
-from mdp.api import Backend, create_app, parse_time
+from mdp.api import create_app
 from mdp.backfill import (
+    REPAIR_ERRORS,
     Backfiller,
     BinanceKlines,
     BybitKlines,
@@ -47,7 +55,9 @@ from mdp.backfill import (
 from mdp.config import Settings
 from mdp.ingest import IngestService
 from mdp.klines import AliasedKlines, BitstampKlines, OkxKlines, RetryTransport
+from mdp.logs import JsonFormatter
 from mdp.normalizer import Normalizer, RejectReason
+from mdp.params import Backend
 from mdp.sources import TradeSource, binance, bitstamp, bybit, coinbase, kraken, okx
 from mdp.sources.binance import BinanceSource
 from mdp.sources.bitstamp import BitstampSource
@@ -58,6 +68,7 @@ from mdp.sources.kraken import KrakenSource
 from mdp.sources.okx import OkxSource
 from mdp.sources.synthetic import SyntheticSource
 from mdp.storage.timescale import TimescaleStore, migrate
+from mdp.tools import Tool, add_tools, moment, parse_age
 
 log = logging.getLogger("mdp")
 
@@ -132,6 +143,7 @@ async def aggregate(settings: Settings) -> None:
             allowed_lateness_ms=settings.allowed_lateness_ms,
             idle_grace_ms=settings.idle_grace_ms,
             batch_size=settings.batch_size,
+            candle_events=settings.candle_events,
         )
         log.info("aggregating %s as %s", ",".join(settings.symbols), settings.consumer)
         try:
@@ -192,11 +204,14 @@ async def api(settings: Settings) -> None:
         ws_max_channels=settings.ws_max_channels,
         ws_queue_size=settings.ws_queue_size,
     )
+    # As JSON, its lines go through our handler: no logging setup of its own.
+    log_config = None if settings.log_format == "json" else uvicorn.config.LOGGING_CONFIG
     config = uvicorn.Config(
         app,
         host=settings.api_host,
         port=settings.api_port,
         log_level=uvicorn_log_level(settings),
+        log_config=log_config,
     )
     await uvicorn.Server(config).serve()
 
@@ -229,9 +244,17 @@ async def repair(settings: Settings, *, once: bool) -> None:
             backfiller = Backfiller(store, kline_source(settings, http))
             lookback_ms = settings.repair_lookback_minutes * 60_000
             if once:
+                failed = False
                 for symbol in settings.symbols:
-                    report = await backfiller.repair(symbol, lookback_ms)
-                    print(f"{symbol}: {report.missing} missing, {report.repaired} repaired")
+                    try:
+                        report = await backfiller.repair(symbol, lookback_ms)
+                    except REPAIR_ERRORS as exc:
+                        failed = True
+                        print(f"{symbol}: failed, {exc!r}", file=sys.stderr)
+                    else:
+                        print(f"{symbol}: {report.missing} missing, {report.repaired} repaired")
+                if failed:
+                    raise SystemExit(1)
                 return
             start_http_server(settings.metrics_port)
             await repair_forever(
@@ -245,11 +268,15 @@ async def repair(settings: Settings, *, once: bool) -> None:
 
 
 async def backfill(settings: Settings, symbol: str, start: str, end: str) -> None:
+    try:
+        start_ms, end_ms = moment(start), moment(end)
+    except argparse.ArgumentTypeError as exc:
+        raise SystemExit(str(exc)) from None
     store = await TimescaleStore.connect(settings.database_url)
     try:
         async with venue_http(settings) as http:
             backfiller = Backfiller(store, kline_source(settings, http))
-            written = await backfiller.backfill(symbol, parse_time(start), parse_time(end))
+            written = await backfiller.backfill(symbol, start_ms, end_ms)
             print(f"{symbol}: {written} minutes written")
     finally:
         await store.close()
@@ -272,17 +299,6 @@ async def dead_letters(settings: Settings, args: argparse.Namespace) -> None:
             redis, settings.symbols, fmt, reason=reason, aliases=settings.symbol_aliases
         )
     print(f"{report.replayed} replayed, {report.kept} still refused, {report.late} late skipped")
-
-
-_AGE_UNITS = {"s": 1_000, "m": 60_000, "h": 3_600_000, "d": 86_400_000}
-
-
-def parse_age(value: str) -> int:
-    """``90s``, ``30m``, ``12h`` or ``7d`` as milliseconds."""
-    number, unit = value[:-1], value[-1:]
-    if unit not in _AGE_UNITS or not (number.isascii() and number.isdigit()) or int(number) == 0:
-        raise argparse.ArgumentTypeError(f"not an age like 30m, 12h or 7d: {value!r}")
-    return int(number) * _AGE_UNITS[unit]
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -314,6 +330,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "status", help="watermark, lag, gaps and dead letters per symbol"
     )
     status_cmd.add_argument("--json", action="store_true", help="machine-readable output")
+    add_tools(commands)
     args = parser.parse_args(argv)
     if args.command == "dlq" and args.action == "purge" and not (args.reason or args.older_than):
         purge_cmd.error("give --reason, --older-than or both")
@@ -325,7 +342,11 @@ def command(  # noqa: PLR0911 - one return per subcommand
 ) -> Coroutine[Any, Any, None]:
     match args.command:
         case "migrate":
-            return migrate(settings.database_url)
+            return migrate(
+                settings.database_url,
+                trade_days=settings.trade_retention_days,
+                candle_days=settings.candle_retention_days,
+            )
         case "ingest":
             return ingest(settings)
         case "aggregate":
@@ -338,8 +359,11 @@ def command(  # noqa: PLR0911 - one return per subcommand
             return show_status(settings, as_json=args.json)
         case "dlq":
             return dead_letters(settings, args)
-        case _:
+        case "backfill":
             return backfill(settings, args.symbol.upper(), args.start, args.end)
+        case _:
+            run: Tool = args.run
+            return run(settings, args)
 
 
 def _on_terminate(stop: Callable[[], object]) -> None:
@@ -377,6 +401,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         level=settings.log_level.upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    if settings.log_format == "json":
+        for handler in logging.getLogger().handlers:
+            handler.setFormatter(JsonFormatter())
     # psycopg's async driver needs a selector loop; it is the default outside Windows.
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     with contextlib.suppress(KeyboardInterrupt):

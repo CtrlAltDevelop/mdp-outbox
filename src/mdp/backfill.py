@@ -38,6 +38,8 @@ SETTLE_MS = 2 * M1
 # Written per transaction: aligned to 00:00 UTC so that no candle straddles two, and well
 # under the 100,000 rows Timescale will decompress in one.
 SPAN_MS = 7 * Timeframe.D1.ms
+# A venue that is down, refuses, or answers with something else.
+REPAIR_ERRORS = (httpx.HTTPError, RuntimeError, *BAD_PAYLOAD)
 
 
 class KlineSource(Protocol):
@@ -341,16 +343,11 @@ def _wall_clock_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
-class Backfiller:
-    def __init__(
-        self,
-        store: Store,
-        source: KlineSource,
-        *,
-        clock_ms: Callable[[], int] = _wall_clock_ms,
-    ) -> None:
+class MinuteWriter:
+    """Puts 1m candles that did not come down the stream into the store."""
+
+    def __init__(self, store: Store, *, clock_ms: Callable[[], int] = _wall_clock_ms) -> None:
         self._store = store
-        self._source = source
         self._clock_ms = clock_ms
 
     async def settled_before(self, symbol: str) -> int:
@@ -361,6 +358,45 @@ class Backfiller:
         state = states.get(symbol)
         limit: int = state["watermark"] if state else self._clock_ms() - SETTLE_MS
         return BASE_TIMEFRAME.floor(limit)
+
+    async def store(self, symbol: str, candles: Sequence[Candle]) -> int:
+        """Write closed 1m candles from elsewhere; those not settled yet are left out."""
+        settled = await self.settled_before(symbol)
+        kept = [c for c in candles if c.time < settled]
+        if kept:
+            times = [c.time for c in kept]
+            await self._write(symbol, kept, min(times), max(times) + M1, settled)
+        return len(kept)
+
+    async def _write(
+        self, symbol: str, candles: list[Candle], start_ms: int, end_ms: int, settled: int
+    ) -> None:
+        """Store the minutes and the higher candles they change, together.
+
+        A crash between the two would leave those candles wrong for good: their
+        minutes would no longer be missing, so no repair would look there again.
+        """
+        for span_start, span_end in _spans(start_ms, end_ms):
+            async with self._store.transaction() as tx:
+                await tx.lock_symbols([symbol])  # not while the aggregator closes a bucket
+                await tx.upsert_candles([c for c in candles if span_start <= c.time < span_end])
+                # Read again: the watermark may have closed a bucket while we were fetching.
+                now_settled = max(settled, self._settled(await tx.load_states([symbol]), symbol))
+                for tf in TIMEFRAMES[1:]:
+                    covering = tf.floor(span_end + tf.ms - 1)  # the last bucket it reaches
+                    await tx.rollup(symbol, tf, span_start, min(covering, now_settled))
+
+
+class Backfiller(MinuteWriter):
+    def __init__(
+        self,
+        store: Store,
+        source: KlineSource,
+        *,
+        clock_ms: Callable[[], int] = _wall_clock_ms,
+    ) -> None:
+        super().__init__(store, clock_ms=clock_ms)
+        self._source = source
 
     async def backfill(self, symbol: str, start_ms: int, end_ms: int) -> int:
         """Load the venue's 1m history for a range, overwriting what is there."""
@@ -412,24 +448,6 @@ class Backfiller:
             raise failure
         return RepairReport(symbol, len(missing), len(fetched))
 
-    async def _write(
-        self, symbol: str, candles: list[Candle], start_ms: int, end_ms: int, settled: int
-    ) -> None:
-        """Store the minutes and the higher candles they change, together.
-
-        A crash between the two would leave those candles wrong for good: their
-        minutes would no longer be missing, so no repair would look there again.
-        """
-        for span_start, span_end in _spans(start_ms, end_ms):
-            async with self._store.transaction() as tx:
-                await tx.lock_symbols([symbol])  # not while the aggregator closes a bucket
-                await tx.upsert_candles([c for c in candles if span_start <= c.time < span_end])
-                # Read again: the watermark may have closed a bucket while we were fetching.
-                now_settled = max(settled, self._settled(await tx.load_states([symbol]), symbol))
-                for tf in TIMEFRAMES[1:]:
-                    covering = tf.floor(span_end + tf.ms - 1)  # the last bucket it reaches
-                    await tx.rollup(symbol, tf, span_start, min(covering, now_settled))
-
 
 async def repair_forever(
     backfiller: Backfiller,
@@ -443,6 +461,6 @@ async def repair_forever(
             try:
                 await backfiller.repair(symbol, lookback_ms)
             # One venue's outage or error page must not stop the other symbols.
-            except (httpx.HTTPError, RuntimeError, *BAD_PAYLOAD) as exc:
+            except REPAIR_ERRORS as exc:
                 log.warning("repairing %s failed, will retry: %r", symbol, exc)
         await asyncio.sleep(interval_s)

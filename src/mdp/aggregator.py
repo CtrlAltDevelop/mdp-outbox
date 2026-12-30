@@ -8,7 +8,7 @@ A bucket stays open until the symbol's **watermark** passes its end. The
 watermark trails the newest event time seen by ``allowed_lateness``: it is the
 pipeline's claim that nothing older is still in flight. Until then trades may
 arrive in any order and land in the right bucket; ``open`` and ``close`` are
-decided by event time (see ``_order_key``), not arrival order.
+decided by event time (see ``order_key``), not arrival order.
 
 Every timeframe is computed directly from the trades rather than rolled up from
 1m candles, so a 1d candle is live-updated on the same trade that moves the 1m
@@ -47,7 +47,7 @@ _BASE_MS = BASE_TIMEFRAME.ms
 _NOTHING = Decimal(0)
 
 
-def _order_key(trade: Trade) -> OrderKey:
+def order_key(trade: Trade) -> OrderKey:
     """Event-time order, with a deterministic tie-break for equal timestamps.
 
     Exchanges stamp in milliseconds, so ties are common. Ids break them: most
@@ -274,7 +274,7 @@ class Aggregator:
                 if identity in seen:
                     continue
                 seen.add(identity)
-                key = _order_key(trade)
+                key = order_key(trade)
                 notional = trade.price * trade.qty
                 part = parts.get((trade.symbol, start))
                 if part is None:
