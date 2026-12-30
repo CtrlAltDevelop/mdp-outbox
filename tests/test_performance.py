@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
 
 import redis.asyncio as aioredis
 
@@ -98,9 +101,17 @@ async def test_a_backfill_rolls_up_only_the_range_it_wrote() -> None:
     ends: dict[Timeframe, int] = {}
 
     class Recording(MemoryStore):
-        async def rollup(self, symbol: str, tf: Timeframe, start_ms: int, end_ms: int) -> int:
-            ends[tf] = end_ms
-            return await super().rollup(symbol, tf, start_ms, end_ms)
+        @asynccontextmanager
+        async def transaction(self) -> AsyncIterator[Any]:
+            async with super().transaction() as tx:
+                rollup = tx.rollup
+
+                async def record(symbol: str, tf: Timeframe, start_ms: int, end_ms: int) -> int:
+                    ends[tf] = end_ms
+                    return await rollup(symbol, tf, start_ms, end_ms)
+
+                tx.rollup = record  # type: ignore[method-assign]
+                yield tx
 
     clock = lambda: to_ms(at(3 * 24 * 60))  # noqa: E731
     await Backfiller(Recording(), FakeVenue(), clock_ms=clock).backfill(

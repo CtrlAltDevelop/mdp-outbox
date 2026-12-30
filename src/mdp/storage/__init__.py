@@ -2,7 +2,7 @@
 
 The aggregator writes all three in **one transaction per batch**. That is what
 turns at-least-once delivery from Redis into an exactly-once effect on the
-candles: the trade log's ``(source, trade_id)`` key reports which trades in a
+candles: the trade log's ``(source, symbol, trade_id)`` key reports which trades in a
 redelivered batch are genuinely new, and the candles and checkpoint that
 include them commit or roll back together with them. See ADR 0002.
 """
@@ -43,8 +43,19 @@ class StoreTransaction(Protocol):
         """Until the transaction ends, no other one holding these symbols' locks runs."""
         ...
 
-    async def minutes(self, symbol: str, start_ms: int, end_ms: int) -> list[Candle]:
-        """1m candles in ``[start_ms, end_ms)`` as this transaction sees them, oldest first."""
+    async def load_states(self, symbols: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """Checkpoints as this transaction sees them."""
+        ...
+
+    async def from_minutes(self, candles: Sequence[Candle]) -> list[Candle]:
+        """These higher candles as their stored 1m ones make them, closed.
+
+        In no particular order, and leaving out any that has no 1m candle.
+        """
+        ...
+
+    async def rollup(self, symbol: str, tf: Timeframe, start_ms: int, end_ms: int) -> int:
+        """``Store.rollup``, inside this transaction."""
         ...
 
     async def upsert_candles(self, candles: Sequence[Candle]) -> None:

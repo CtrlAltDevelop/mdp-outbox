@@ -180,7 +180,7 @@ Every adapter produces this, and it is what travels through the stream.
 - A minute with no trades has no candle (see ADR 0005).
 
 In TimescaleDB, `candles` is a hypertable keyed on `(symbol, tf, bucket)`,
-`trades` is the deduplicating trade log keyed on `(source, trade_id, ts)` and
+`trades` is the deduplicating trade log keyed on `(source, symbol, trade_id, ts)` and
 kept for seven days, and `aggregator_state` is the per-symbol checkpoint. See
 [`src/mdp/storage/schema.sql`](src/mdp/storage/schema.sql).
 

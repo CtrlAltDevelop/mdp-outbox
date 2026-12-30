@@ -41,7 +41,11 @@ class _MemoryTransaction:
     async def lock_symbols(self, symbols: Sequence[str]) -> None:
         return None  # one process, and writes apply all at once on commit
 
-    async def minutes(self, symbol: str, start_ms: int, end_ms: int) -> list[Candle]:
+    async def load_states(self, symbols: Sequence[str]) -> dict[str, dict[str, Any]]:
+        merged = self._store.states | self.states
+        return {s: copy.deepcopy(merged[s]) for s in symbols if s in merged}
+
+    def _minutes(self, symbol: str, start_ms: int, end_ms: int) -> list[Candle]:
         merged = self._store.candles | self.candles
         return sorted(
             (
@@ -51,6 +55,20 @@ class _MemoryTransaction:
             ),
             key=lambda c: c.time,
         )
+
+    async def from_minutes(self, candles: Sequence[Candle]) -> list[Candle]:
+        return [
+            roll_up(c.tf, minutes)
+            for c in candles
+            if (minutes := self._minutes(c.symbol, c.time, c.time + c.tf.ms))
+        ]
+
+    async def rollup(self, symbol: str, tf: Timeframe, start_ms: int, end_ms: int) -> int:
+        groups: dict[int, list[Candle]] = {}
+        for minute in self._minutes(symbol, tf.floor(start_ms), tf.floor(end_ms)):
+            groups.setdefault(tf.floor(minute.time), []).append(minute)
+        self.candles.update({(symbol, tf, t): roll_up(tf, group) for t, group in groups.items()})
+        return len(groups)
 
     async def upsert_candles(self, candles: Sequence[Candle]) -> None:
         for candle in candles:
@@ -143,15 +161,8 @@ class MemoryStore:
         return [t for t in range(min(present), end_ms, step) if t not in present]
 
     async def rollup(self, symbol: str, tf: Timeframe, start_ms: int, end_ms: int) -> int:
-        start, end = tf.floor(start_ms), tf.floor(end_ms)
-        groups: dict[int, list[Candle]] = {}
-        for (s, t, time), candle in self.candles.items():
-            if s == symbol and t is BASE_TIMEFRAME and start <= tf.floor(time) < end:
-                groups.setdefault(tf.floor(time), []).append(candle)
-        for bucket, minutes in groups.items():
-            minutes.sort(key=lambda c: c.time)
-            self.candles[(symbol, tf, bucket)] = roll_up(tf, minutes)
-        return len(groups)
+        async with self.transaction() as tx:
+            return await tx.rollup(symbol, tf, start_ms, end_ms)
 
     async def ping(self) -> None:
         return None

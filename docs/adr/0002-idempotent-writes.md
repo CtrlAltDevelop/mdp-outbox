@@ -25,7 +25,7 @@ Three rules together:
    snapshot twice leaves the row as it was. A guard,
    `WHERE NOT candles.closed OR EXCLUDED.closed`, stops an open snapshot from
    ever reopening a closed candle.
-2. **Trades go into a log keyed on `(source, trade_id)`**, the dedup key the
+2. **Trades go into a log keyed on `(source, symbol, trade_id)`**, the dedup key the
    normalized schema defines. `INSERT ... ON CONFLICT DO NOTHING RETURNING`
    reports which trades in a batch are genuinely new, and only those are
    folded into candles.

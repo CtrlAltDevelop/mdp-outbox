@@ -1,11 +1,14 @@
 -- Market Data Pipeline schema. Idempotent: `mdp migrate` runs it on every start.
 
+-- Replicas starting together take turns: the script is one transaction.
+SELECT pg_advisory_xact_lock(hashtextextended('mdp migrate', 0));
+
 CREATE EXTENSION IF NOT EXISTS timescaledb;
 
--- The trade log. Its primary key is the durable dedup: a redelivered trade
--- conflicts and is skipped. Timescale requires the partitioning column in
--- every unique index; a trade's timestamp never changes, so adding `ts` to the
--- key does not weaken it.
+-- The trade log. Its unique index, `trades_identity`, is the durable dedup: a
+-- redelivered trade conflicts and is skipped. Timescale requires the
+-- partitioning column in every unique index; a trade's timestamp never changes,
+-- so adding `ts` to the key does not weaken it.
 CREATE TABLE IF NOT EXISTS trades (
     ts          timestamptz NOT NULL,
     source      text        NOT NULL,
@@ -14,10 +17,14 @@ CREATE TABLE IF NOT EXISTS trades (
     price       numeric     NOT NULL,
     qty         numeric     NOT NULL,
     side        text        NOT NULL,
-    ts_ingested timestamptz NOT NULL,
-    PRIMARY KEY (source, trade_id, ts)
+    ts_ingested timestamptz NOT NULL
 );
 SELECT create_hypertable('trades', by_range('ts', INTERVAL '1 day'), if_not_exists => TRUE);
+-- Up to 0.4.1 a primary key without the symbol did this job, and lost one of two
+-- symbols' trades that shared a number and a timestamp. The index is built first,
+-- while reads go on; dropping the key then takes only a moment.
+CREATE UNIQUE INDEX IF NOT EXISTS trades_identity ON trades (source, symbol, trade_id, ts);
+ALTER TABLE trades DROP CONSTRAINT IF EXISTS trades_pkey;
 -- For `GET /v1/trades`: a symbol's newest trades.
 CREATE INDEX IF NOT EXISTS trades_symbol_ts ON trades (symbol, ts DESC);
 

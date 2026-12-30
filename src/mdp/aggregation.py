@@ -43,7 +43,7 @@ from mdp.metrics import (
     WATERMARK_DELAY,
 )
 from mdp.normalizer import Rejected, RejectReason
-from mdp.schema import Candle, Trade, roll_up
+from mdp.schema import Candle, Trade
 from mdp.storage import Store, StoreTransaction
 from mdp.streams import (
     DLQ_STREAM,
@@ -288,17 +288,10 @@ class AggregationService:
         A builder holds only what came down the stream; repair and backfill
         write minutes it never saw (ADR 0004).
         """
-        out = list(candles)
-        changed: list[Candle] = []
-        for i, candle in enumerate(out):
-            if not candle.closed or candle.tf is BASE_TIMEFRAME:
-                continue
-            minutes = await tx.minutes(candle.symbol, candle.time, candle.time + candle.tf.ms)
-            if minutes and (rebuilt := roll_up(candle.tf, minutes)) != candle:
-                out[i] = rebuilt
-                changed.append(rebuilt)
-        await tx.upsert_candles(changed)
-        return out
+        higher = [c for c in candles if c.closed and c.tf is not BASE_TIMEFRAME]
+        rebuilt = {c.key: c for c in await tx.from_minutes(higher)}
+        await tx.upsert_candles([rebuilt[c.key] for c in higher if rebuilt.get(c.key, c) != c])
+        return [rebuilt.get(c.key, c) for c in candles]
 
     def _late(self, trade: Trade) -> Rejected:
         watermark = self._aggregator.watermark(trade.symbol)

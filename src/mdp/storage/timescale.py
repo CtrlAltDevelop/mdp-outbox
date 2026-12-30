@@ -72,8 +72,8 @@ GROUP BY symbol
 
 _SELECT_LOGGED = """
 SELECT source, symbol, trade_id FROM trades
-WHERE (source, trade_id, ts) IN (
-    SELECT * FROM unnest(%s::text[], %s::text[], %s::timestamptz[])
+WHERE (source, symbol, trade_id, ts) IN (
+    SELECT * FROM unnest(%s::text[], %s::text[], %s::text[], %s::timestamptz[])
 )
 """
 
@@ -131,6 +131,25 @@ ON CONFLICT (symbol, tf, bucket) DO UPDATE SET
     buy_volume = EXCLUDED.buy_volume, trades = EXCLUDED.trades, closed = true, updated_at = now()
 """
 
+# The same roll-up for a list of single buckets, only read. The two constant bounds
+# let the planner skip every chunk outside them.
+_FROM_MINUTES = """
+SELECT w.symbol, w.tf, w.start, m.* FROM unnest(
+    %(symbols)s::text[], %(tfs)s::text[], %(starts)s::timestamptz[], %(ends)s::timestamptz[]
+) AS w(symbol, tf, start, stop)
+CROSS JOIN LATERAL (
+    SELECT first(open, bucket) AS open, max(high), min(low), last(close, bucket),
+           sum(volume), sum(quote_volume),
+           CASE WHEN count(buy_volume) = count(*) THEN sum(buy_volume) END, sum(trades), true
+    FROM candles
+    WHERE symbol = w.symbol AND tf = '1m' AND bucket >= w.start AND bucket < w.stop
+      AND bucket >= %(first)s AND bucket < %(last)s
+) m
+WHERE m.open IS NOT NULL
+"""
+
+_SELECT_STATES = "SELECT symbol, state FROM aggregator_state WHERE symbol = ANY(%s)"
+
 
 def schema_sql() -> str:
     return files("mdp.storage").joinpath("schema.sql").read_text(encoding="utf-8")
@@ -176,23 +195,51 @@ class _TimescaleTransaction:
             _SELECT_LOGGED,
             (
                 [t.source for t in trades],
+                [t.symbol for t in trades],
                 [t.trade_id for t in trades],
                 [t.ts_exchange for t in trades],
             ),
         )
-        found = {(row[0], row[1], row[2]) for row in await cur.fetchall()}
-        return found & {t.key for t in trades}
+        return {(row[0], row[1], row[2]) for row in await cur.fetchall()}
 
     async def lock_symbols(self, symbols: Sequence[str]) -> None:
         for symbol in sorted(symbols):
             await self._conn.execute(_LOCK_SYMBOL, (symbol,))
 
-    async def minutes(self, symbol: str, start_ms: int, end_ms: int) -> list[Candle]:
+    async def load_states(self, symbols: Sequence[str]) -> dict[str, dict[str, Any]]:
+        cur = await self._conn.execute(_SELECT_STATES, (list(symbols),))
+        return {row[0]: row[1] for row in await cur.fetchall()}
+
+    async def from_minutes(self, candles: Sequence[Candle]) -> list[Candle]:
+        if not candles:
+            return []
         cur = await self._conn.execute(
-            _SELECT_CANDLES,
-            (symbol, BASE_TIMEFRAME.value, from_ms(start_ms), from_ms(end_ms), None),
+            _FROM_MINUTES,
+            {
+                "symbols": [c.symbol for c in candles],
+                "tfs": [c.tf.value for c in candles],
+                "starts": [from_ms(c.time) for c in candles],
+                "ends": [from_ms(c.time + c.tf.ms) for c in candles],
+                "first": from_ms(min(c.time for c in candles)),
+                "last": from_ms(max(c.time + c.tf.ms for c in candles)),
+            },
         )
         return [_candle(row) for row in await cur.fetchall()]
+
+    async def rollup(self, symbol: str, tf: Timeframe, start_ms: int, end_ms: int) -> int:
+        if tf is BASE_TIMEFRAME:
+            raise ValueError("1m candles are the input of a rollup, not its output")
+        cur = await self._conn.execute(
+            _ROLLUP,
+            {
+                "tf": tf.value,
+                "width": tf.interval,
+                "symbol": symbol,
+                "start": from_ms(tf.floor(start_ms)),
+                "end": from_ms(tf.floor(end_ms)),
+            },
+        )
+        return cur.rowcount
 
     async def upsert_candles(self, candles: Sequence[Candle]) -> None:
         if not candles:
@@ -258,11 +305,7 @@ class TimescaleStore:
 
     async def load_states(self, symbols: Sequence[str]) -> dict[str, dict[str, Any]]:
         async with self._pool.connection() as conn:
-            cur = await conn.execute(
-                "SELECT symbol, state FROM aggregator_state WHERE symbol = ANY(%s)",
-                (list(symbols),),
-            )
-            return {row[0]: row[1] for row in await cur.fetchall()}
+            return await _TimescaleTransaction(conn).load_states(symbols)
 
     async def get_candles(
         self, symbol: str, tf: Timeframe, start_ms: int, end_ms: int, limit: int
@@ -319,20 +362,8 @@ class TimescaleStore:
             return [to_ms(row[0]) for row in await cur.fetchall()]
 
     async def rollup(self, symbol: str, tf: Timeframe, start_ms: int, end_ms: int) -> int:
-        if tf is BASE_TIMEFRAME:
-            raise ValueError("1m candles are the input of a rollup, not its output")
-        async with self._pool.connection() as conn:
-            cur = await conn.execute(
-                _ROLLUP,
-                {
-                    "tf": tf.value,
-                    "width": tf.interval,
-                    "symbol": symbol,
-                    "start": from_ms(tf.floor(start_ms)),
-                    "end": from_ms(tf.floor(end_ms)),
-                },
-            )
-            return cur.rowcount
+        async with self.transaction() as tx:
+            return await tx.rollup(symbol, tf, start_ms, end_ms)
 
     async def ping(self) -> None:
         async with self._pool.connection() as conn:
