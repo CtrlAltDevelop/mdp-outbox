@@ -137,3 +137,14 @@ async def test_nothing_stored_sends_nothing(snapshots: Snapshots) -> None:
     snapshots.result = None
 
     assert queued(await subscribed(snapshots)) == []
+
+
+async def test_a_closing_candle_with_fewer_trades_than_the_snapshot_is_sent(
+    snapshots: Snapshots,
+) -> None:
+    client = await subscribed(snapshots)
+
+    # Rebuilt from minutes a venue without trade counts repaired.
+    live(snapshots.hub, open_candle("103", trades=1).model_copy(update={"closed": True}))
+
+    assert queued(client) == ["100", "103"]

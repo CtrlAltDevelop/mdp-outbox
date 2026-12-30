@@ -249,3 +249,26 @@ def test_an_extreme_early_to_is_an_empty_page_not_a_500(
     response = api.client.get("/v1/candles", params=params | ({"fill": fill} if fill else {}))
 
     assert (response.status_code, response.json()["candles"]) == (200, [])
+
+
+def test_a_channel_already_held_can_be_asked_for_again_at_the_limit(
+    api: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("mdp.api.MAX_CHANNELS_PER_CLIENT", 1)
+    with api.client.websocket_connect("/v1/ws") as ws:
+        for _ in range(2):
+            ws.send_json({"op": "subscribe", "channel": CHANNEL})
+            assert ws.receive_json()["op"] == "subscribed"
+        ws.send_json({"op": "subscribe", "channel": "candles:BTC-USDT:5m"})
+        assert ws.receive_json()["error"] == "too many subscriptions"
+
+
+@pytest.mark.parametrize("text", ["[" * 200_000, '{"op": "subscribe", "channel": "x\\n"}'])
+def test_hostile_websocket_frames_get_an_error_not_a_dropped_connection(
+    api: Harness, text: str
+) -> None:
+    with api.client.websocket_connect("/v1/ws") as ws:
+        ws.send_text(text)
+        assert ws.receive_json()["op"] == "error"
+        ws.send_json({"op": "subscribe", "channel": CHANNEL + "\n"})
+        assert ws.receive_json()["error"] == "unknown channel"

@@ -57,7 +57,7 @@ class Client:
     channels: set[str] = field(default_factory=set)
     dropped: bool = False
     awaiting: set[str] = field(default_factory=set)  # subscribed, no live frame yet
-    floors: dict[str, tuple[int, int]] = field(default_factory=dict)  # snapshot versions
+    floors: dict[str, tuple[int, bool, int]] = field(default_factory=dict)  # snapshot versions
 
     def offer(self, frame: str) -> None:
         if self.dropped:
@@ -131,7 +131,7 @@ class CandleHub:
 
     async def send_snapshot(self, client: Client, channel: str) -> None:
         """Queue the current candle, unless a live update has already overtaken it."""
-        match = CHANNEL_PATTERN.match(channel)
+        match = CHANNEL_PATTERN.fullmatch(channel)
         if self._latest is None or match is None:
             return
         tf = Timeframe(match["tf"])
@@ -146,7 +146,7 @@ class CandleHub:
         # A closed candle from an earlier bucket is history, not the current candle.
         if candle is None or (candle.closed and candle.time < tf.floor(time.time_ns() // 10**6)):
             return
-        client.floors[channel] = (candle.time, candle.trades)
+        client.floors[channel] = (candle.time, candle.closed, candle.trades)
         client.offer(f'{{"channel":"{channel}","data":{candle.model_dump_json()}}}')
 
     async def _snapshot(self, channel: str, symbol: str, tf: Timeframe) -> Candle | None:
@@ -231,14 +231,15 @@ class CandleHub:
         # re-encode it once per update.
         data = _text(message["data"])
         frame = f'{{"channel":"{channel}","data":{data}}}'
-        version: tuple[int, int] | None = None
+        version: tuple[int, bool, int] | None = None
         for client in list(subscribers):
             client.awaiting.discard(channel)
             floor = client.floors.get(channel)
             if floor is not None:  # decoded only until the client is past its snapshot
                 if version is None:
                     candle = json.loads(data)
-                    version = (candle["time"], candle["trades"])
+                    # Closing may lower the count: the candle is rebuilt from the stored minutes.
+                    version = (candle["time"], candle["closed"], candle["trades"])
                 if version < floor:
                     continue
                 del client.floors[channel]

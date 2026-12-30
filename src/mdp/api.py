@@ -403,7 +403,7 @@ async def _authenticate(socket: WebSocket, expected: str) -> bool:
         authorized = request["op"] == "auth" and _matches(expected, request["key"])
     except WebSocketDisconnect:
         return False
-    except (TimeoutError, ValueError, KeyError, TypeError):
+    except (TimeoutError, ValueError, KeyError, TypeError, RecursionError):
         authorized = False
     if not authorized:
         await socket.send_text(json.dumps(_UNAUTHORIZED))
@@ -437,15 +437,15 @@ async def _handle(hub: CandleHub, client: Client, known: frozenset[str], text: s
     try:
         request = json.loads(text)
         op, channel = request["op"], request["channel"]
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         return {"op": "error", "error": 'expected {"op": ..., "channel": ...}'}
     match = None
     if isinstance(channel, str):
-        match = CHANNEL_PATTERN.match(channel) or TRADE_CHANNEL_PATTERN.match(channel)
+        match = CHANNEL_PATTERN.fullmatch(channel) or TRADE_CHANNEL_PATTERN.fullmatch(channel)
     if match is None or match["symbol"] not in known:
         return {"op": "error", "channel": channel, "error": "unknown channel"}
     if op == "subscribe":
-        if len(client.channels) >= MAX_CHANNELS_PER_CLIENT:
+        if channel not in client.channels and len(client.channels) >= MAX_CHANNELS_PER_CLIENT:
             return {"op": "error", "channel": channel, "error": "too many subscriptions"}
         await hub.subscribe(client, channel)
         return {"op": "subscribed", "channel": channel}
