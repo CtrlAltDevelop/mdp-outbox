@@ -21,6 +21,11 @@ x-pipeline: &pipeline
     MDP_REDIS_URL: redis://redis:6379/0
     MDP_DATABASE_URL: postgresql://mdp:${POSTGRES_PASSWORD:-mdp}@timescale:5432/mdp
     MDP_SYMBOLS: ${MDP_SYMBOLS:-BTC-USDT,ETH-USDT}
+    # Inside the containers these stay put, whatever .env says: MDP_API_PORT there is the
+    # port on the host.
+    MDP_API_HOST: 0.0.0.0
+    MDP_API_PORT: "8000"
+    MDP_METRICS_PORT: "9100"
   depends_on:
     redis:
       condition: service_healthy

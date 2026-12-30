@@ -81,6 +81,8 @@ WebSocket protocol, the REST parameters or an `MDP_*` setting.
   symbol's error page no longer stops the repair of the others.
 - `mdp repair --once` goes on after a symbol that fails, and then exits 1.
 - `mdp backfill` with a bad timestamp prints an error instead of a traceback.
+- Docker Compose: `MDP_API_PORT` in `.env` moves the port on the host only; the
+  container used to move with it and was not reachable.
 - `MDP_SYMBOLS` entries that are not `BASE-QUOTE` are refused at startup;
   before, every trade was dead-lettered. Repeated ones count once.
 - SIGTERM ends every process in order, and the ingester writes what it has read;
