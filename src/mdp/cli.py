@@ -212,6 +212,7 @@ async def api(settings: Settings) -> None:
         port=settings.api_port,
         log_level=uvicorn_log_level(settings),
         log_config=log_config,
+        timeout_graceful_shutdown=5,  # an event stream never ends by itself
     )
     await uvicorn.Server(config).serve()
 

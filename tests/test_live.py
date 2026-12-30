@@ -257,3 +257,9 @@ def test_a_server_with_an_open_stream_still_stops_on_sigterm() -> None:
     finally:
         server.kill()
         server.stderr.close()
+
+
+async def test_an_event_stream_over_the_limit_ends_at_once(hub: CandleHub) -> None:
+    client = hub.connect()
+    assert [frame async for frame in sse.events(hub, Subscription((CHANNEL,)), 1)] == []
+    await hub.leave(client)

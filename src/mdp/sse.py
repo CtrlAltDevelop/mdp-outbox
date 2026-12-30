@@ -18,8 +18,10 @@ HEARTBEAT_S = 15.0
 router = APIRouter()
 
 
-async def events(hub: CandleHub, wanted: Subscription) -> AsyncIterator[str]:
+async def events(hub: CandleHub, wanted: Subscription, limit: int = 0) -> AsyncIterator[str]:
     """Joins the hub on the first read, so a client gone before that leaves nothing behind."""
+    if limit and hub.clients >= limit:
+        return  # filled since the handler looked; the reconnect is answered 503
     client = hub.connect()
     try:
         yield ": connected\n\n"
@@ -64,7 +66,7 @@ async def stream(
     if access.ws_max_clients and state.hub.clients >= access.ws_max_clients:
         raise HTTPException(503, "too many live clients", headers={"Retry-After": "10"})
     return StreamingResponse(
-        events(state.hub, wanted),
+        events(state.hub, wanted, access.ws_max_clients),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
